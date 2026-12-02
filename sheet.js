@@ -172,7 +172,7 @@ export function analyzeBook(book) {
     for (const c of list) for (const [key, re] of Object.entries(COLUMN_RULES)) if (!cols[key] && typeof c.value === 'string' && re.test(c.value.trim())) cols[key] = splitRef(c.ref).col;
     if (cols.amount && Object.keys(cols).length >= 3) { header = { row, cols }; break; }
   }
-  if (!header) throw new Error('Could not find the line table. The header row needs at least a description, a rate or quantity, and a TOTAL / AMOUNT column.');
+  if (!header) throw new Error("Couldn't find the invoice table. It needs a header row with TOTAL or AMOUNT.");
   const mapped = Object.values(header.cols);
   const lineHas = r => mapped.some(col => str(cells.get(`${col}${r}`)) !== '' || cells.get(`${col}${r}`)?.formula);
   const firstRow = header.row + 1;
@@ -279,6 +279,31 @@ function cellEl(doc, sheetData, ref) {
   return c;
 }
 
+/** A copy of cell style `s` with a different horizontal alignment (added to styles.xml once per style). */
+function alignedStyleFactory(files) {
+  if (!files['xl/styles.xml']) return () => null;
+  const doc = parseXML(strFromU8(files['xl/styles.xml'])), xfsEl = deep(doc, 'cellXfs')[0], cache = new Map();
+  let dirty = false;
+  const get = (s, horizontal) => {
+    const key = `${s}:${horizontal}`;
+    if (cache.has(key)) return cache.get(key);
+    const xfs = kids(xfsEl, 'xf'), base = xfs[s] || xfs[0];
+    if (kid(base, 'alignment')?.getAttribute('horizontal') === horizontal) { cache.set(key, s); return s; }
+    const copy = base.cloneNode(true);
+    let al = kid(copy, 'alignment');
+    if (!al) { al = doc.createElementNS(NS, 'alignment'); copy.insertBefore(al, copy.firstChild); }
+    al.setAttribute('horizontal', horizontal);
+    copy.setAttribute('applyAlignment', '1');
+    xfsEl.appendChild(copy);
+    xfsEl.setAttribute('count', String(kids(xfsEl, 'xf').length));
+    const idx = kids(xfsEl, 'xf').length - 1;
+    cache.set(key, idx); dirty = true;
+    return idx;
+  };
+  get.save = () => { if (dirty) files['xl/styles.xml'] = strToU8(serialize(doc)); };
+  return get;
+}
+
 /** Expand shared formulas into ordinary ones so rows can be moved safely. */
 function expandSharedFormulas(doc, sheetName) {
   const masters = new Map();
@@ -314,6 +339,7 @@ export function fillWorkbook(templateBytes, mapping, data) {
 
   const { firstRow, lastRow, cols } = mapping;
   const lines = data.lines;
+  const aligned = alignedStyleFactory(files);
   const newLast = firstRow + Math.max(lines.length, 1) - 1;
   const delta = newLast - lastRow;
   const mapRow = (r, part) => {
@@ -346,7 +372,13 @@ export function fillWorkbook(templateBytes, mapping, data) {
     row.setAttribute('r', r);
     for (const c of kids(row, 'c')) { c.setAttribute('r', `${splitRef(c.getAttribute('r')).col}${r}`); setValue(doc, c, null); }
     sheetData.insertBefore(row, before);
-    const put = (key, value, opts) => { if (cols[key]) setValue(doc, cellEl(doc, sheetData, `${cols[key]}${r}`), value, opts); };
+    const put = (key, value, opts) => {
+      if (!cols[key]) return;
+      const c = cellEl(doc, sheetData, `${cols[key]}${r}`);
+      setValue(doc, c, value, opts);
+      // Money columns line up on the right on every row, whatever the template row used.
+      if (data.alignMoney && (key === 'rate' || key === 'amount')) { const s = aligned(Number(c.getAttribute('s') || 0), 'right'); if (s !== null) c.setAttribute('s', s); }
+    };
     put('date', line.date);
     put('project', line.project);
     put('memo', line.memo);
@@ -396,6 +428,7 @@ export function fillWorkbook(templateBytes, mapping, data) {
   for (const el of [...deep(doc, 'conditionalFormatting'), ...deep(doc, 'dataValidation')]) if (el.getAttribute('sqref')) el.setAttribute('sqref', shiftSqref(el.getAttribute('sqref'), mapRow));
   for (const h of deep(doc, 'hyperlink')) h.setAttribute('ref', shiftSqref(h.getAttribute('ref'), mapRow));
   files[sheetPath] = strToU8(serialize(doc));
+  aligned.save?.();
 
   // 7. The line table must cover the new rows, or Google Sheets and Excel lose its header colour and stripes.
   for (const t of book.tables) {

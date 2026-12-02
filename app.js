@@ -16,7 +16,7 @@ import {
 const $ = s => document.querySelector(s);
 let state, projects = [], formats = [], events = [], images = new Map();
 let tab = 'details', filter = 'all', saveChain = Promise.resolve(), revision = 0, busy = false, messageTimer = null;
-let inspectingId = null, touchStartX = 0, touchStartY = 0;
+let openRows = new Set(), inspectingId = null, touchStartX = 0, touchStartY = 0;
 const TABS = ['details', 'work', 'receipts', 'invoice'];
 
 const style = document.createElement('style'); style.textContent = SHEET_CSS; document.head.append(style);
@@ -81,7 +81,7 @@ function save() {
   }).catch(error => { setSaveStatus('Not saved', '#f07c74'); fail(new Error(`Could not save: ${error.message}`)); });
   return saveChain;
 }
-const projectLabel = p => [p.project.invoiceNumber || p.project.defaultInvoiceNumber, p.project.projectTitle || 'Untitled', p.review ? '(review)' : ''].filter(Boolean).join(' · ');
+const projectLabel = p => [p.project.invoiceNumber || p.project.defaultInvoiceNumber, p.project.projectTitle || 'Untitled', p.review ? (p.review.kind === 'share' ? `(shared by ${p.review.from || '—'})` : '(crew submission)') : ''].filter(Boolean).join(' · ');
 function updatePicker() {
   const picker = $('#project-picker');
   if (!picker || !state) return;
@@ -141,7 +141,7 @@ function summary() {
     pill.onclick = pending || check ? () => { filter = pending ? 'pending' : 'check'; go('receipts'); } : null;
   }
   const btn = $('#primary-action-btn');
-  btn.textContent = { details: 'Next: work', work: 'Next: receipts', receipts: 'Next: invoice', invoice: f.crew && !state.review ? 'Download submission .zip' : 'Download all files .zip' }[tab];
+  btn.textContent = { details: 'Next: work', work: 'Next: receipts', receipts: 'Next: invoice', invoice: matchMedia('(max-width: 760px)').matches ? 'Download .zip' : f.crew && !state.review ? 'Download submission .zip' : 'Download all files .zip' }[tab];
 }
 
 // ---- Form building blocks -------------------------------------------------------------------------
@@ -169,7 +169,7 @@ function detailsView() {
     </div>
     ${sheet ? `<p class="hint">Based on ${e(f.sheet.fileName)}</p>` : f.description ? `<p class="hint">${e(f.description)}</p>` : ''}
     <div class="button-row">
-      <label class="file-button" title="Choose a past invoice from the client (.xlsx), or a .wrapformat.json file">Add a client format<input id="format-input" type="file" accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+      <label class="file-button" title="A past invoice from the client (.xlsx) or a .wrapformat.json file">Upload client format<input id="format-input" type="file" accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
       ${sheet ? `<button data-action="edit-format">Edit format</button>` : ''}
     </div>
 
@@ -217,7 +217,7 @@ function workView() {
       <div class="row-card">
         <div class="row-top">
           <strong>${String(i + 1).padStart(2, '0')} · <span data-row-total="${i}">${money(round(r.rate * r.quantity, cur()), cur())}</span></strong>
-          <button class="remove" data-action="remove-labor" data-id="${r.id}">Remove</button>
+          <button class="remove" data-action="remove-labor" data-id="${r.id}">Delete line</button>
         </div>
         <div class="form-grid">
           ${field('Description', `labor.${i}.description`)}
@@ -232,7 +232,7 @@ function workView() {
   return panel('Work', state.project.periodMode === 'month' ? 'Fees for this billing period.' : 'Day rates, fees and kit for this job.',
     `<div class="inline-action-row">
       <label>Add a line<select id="labor-kind">${laborTypes.map(t => `<option>${t}</option>`).join('')}</select></label>
-      <button class="primary" data-action="add-labor">Add</button>
+      <button class="primary" data-action="add-labor">Add line</button>
     </div>
     ${rows}`) +
     panel('Tax', taxLocked ? 'Set by how you invoice (Details tab).' : '',
@@ -248,128 +248,146 @@ function workView() {
 const sortedExpenses = () => state.expenses.map((r, i) => ({ r, i })).sort((a, b) => byDateTime(a.r, b.r));
 const shootSuggestions = r => suggestShootDays(events, r.date, r.time, fmt().returnLabel || 'return');
 
-function statusButtons(r) {
-  const b = (status, label, cls = '') => `<button class="${cls}" data-action="set-status" data-id="${r.id}" data-value="${status}">${label}</button>`;
-  if (r.status === 'pending') return b('verified', 'Looks right', 'primary') + b('check', 'Flag') + b('excluded', "Don't bill");
-  if (r.status === 'check') return b('verified', 'Looks right', 'primary') + b('excluded', "Don't bill") + b('pending', 'Edit');
-  if (r.status === 'excluded') return b('pending', 'Bring back');
-  return b('pending', 'Edit') + b('check', 'Flag');
+// One status control for every expense row. Clicking the active state again sets it back to "To review".
+function statusSeg(r) {
+  const b = (s, icon, label) => `<button class="seg-btn seg-${s} ${r.status === s ? 'on' : ''}" data-action="set-status" data-id="${r.id}" data-value="${r.status === s ? 'pending' : s}" title="${label}" aria-label="${label}" aria-pressed="${r.status === s}">${icon}</button>`;
+  return `<span class="seg">${b('verified', '✓', 'Looks right')}${b('check', '⚑', 'Flag')}${b('excluded', '✕', "Don't bill")}</span>`;
 }
+const isToll = r => r.source === 'hipass';
+const dayLabel = iso => iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : 'No date';
 
-function receiptCard(r, i, names) {
-  const img = r.receiptId ? images.get(r.receiptId) : null;
+function expenseDetail(r, i, names) {
   const suggestions = shootSuggestions(r);
-  const noShoot = events.length && r.date && !suggestions.length;
-  const locked = r.status === 'verified' || r.status === 'excluded';
-  const dis = locked ? 'disabled' : '';
+  const shootInput = `<label>Shoot day<input data-field="expenses.${i}.shootDay" list="sd-${r.id}" value="${e(r.shootDay)}">
+      <datalist id="sd-${r.id}">${suggestions.map(s => `<option value="${e(s.label)}">`).join('')}</datalist></label>`;
+  const chips = !r.shootDay && suggestions.length ? `<div class="chip-row">${suggestions.map(s => `<button class="chip" data-action="apply-shootday" data-id="${r.id}" data-value="${e(s.label)}">${e(s.label)}</button>`).join('')}</div>` : '';
+  const notes = field('Notes', `expenses.${i}.notes`, 'text', `placeholder="${r.status === 'check' ? 'What needs confirming?' : ''}"`);
+  const extra = `${r.warning ? `<p class="notice">${e(r.warning)}</p>` : ''}${state.review ? reviewLine(r) : ''}`;
+  if (isToll(r)) return `<div class="xrow-detail">
+      <div class="form-grid three">
+        ${field('Date', `expenses.${i}.date`, 'date')}${field('Time', `expenses.${i}.time`, 'time')}${field(`Toll (${cur()})`, `expenses.${i}.total`, 'number', 'min="0" step="any"')}
+        ${field('Route', `expenses.${i}.route`)}${shootInput}${notes}
+      </div>${chips}${extra}
+      <div class="actions"><span class="hint inline">From the Hi-pass statement${r.balanceAfter === '' ? '' : ` · balance after ${Number(r.balanceAfter).toLocaleString()}`}</span><button class="remove" data-action="remove-receipt" data-id="${r.id}">Delete trip</button></div>
+    </div>`;
+  const img = r.receiptId ? images.get(r.receiptId) : null;
   const fileName = r.receiptId ? (names.get(r.receiptId) || img?.name || '') : '';
-  return `
-  <div class="row-card receipt-row status-${r.status}" id="exp-${r.id}">
-    <div class="row-top">
-      <span class="badge status-${r.status}">${STATUS[r.status]}</span>
-      <span class="row-meta">${e(r.date ? shortDate(r.date) : 'No date')}${r.time ? ` ${e(r.time)}` : ''} · ${e(r.category || 'No category')} · ${money(Number(r.total) || 0, cur())}</span>
-      <button class="remove" data-action="remove-receipt" data-id="${r.id}">Delete</button>
-    </div>
-    <div class="receipt-card">
+  return `<div class="xrow-detail receipt-card">
       <div class="thumb-col">
         ${img ? `<img class="receipt-image" src="${e(img.imageThumbnail)}" alt="Receipt" data-inspect-id="${r.id}" title="Open full size">` : '<div class="thumb-empty">No file</div>'}
         ${fileName && isBillable(r) ? `<small class="file-name" title="File name in the receipts folder">${e(fileName)}</small>` : ''}
       </div>
       <div>
         <div class="form-grid three">
-          ${field('Date', `expenses.${i}.date`, 'date', dis)}
-          ${field('Time', `expenses.${i}.time`, 'time', dis)}
-          ${field(`Amount (${cur()})`, `expenses.${i}.total`, 'number', `min="0" step="any" ${dis}`)}
-          ${field('Vendor', `expenses.${i}.vendor`, 'text', dis)}
-          <label>Category<input data-field="expenses.${i}.category" list="category-list" value="${e(r.category)}" ${dis}></label>
-          <label>Paid by<input data-field="expenses.${i}.paidBy" list="card-list" value="${e(r.paidBy)}" placeholder="e.g. 현대카드 2608" ${dis}></label>
-          ${field('Location', `expenses.${i}.location`, 'text', dis)}
-          <label>Shoot day<input data-field="expenses.${i}.shootDay" list="sd-${r.id}" value="${e(r.shootDay)}" ${dis}>
-            <datalist id="sd-${r.id}">${suggestions.map(s => `<option value="${e(s.label)}">`).join('')}</datalist></label>
-          ${field('Notes', `expenses.${i}.notes`, 'text', `${dis} placeholder="${r.status === 'check' ? 'What needs confirming?' : ''}"`)}
-        </div>
-        ${!r.shootDay && suggestions.length && !locked ? `<div class="chip-row">${suggestions.map(s => `<button class="chip" data-action="apply-shootday" data-id="${r.id}" data-value="${e(s.label)}">${e(s.label)}</button>`).join('')}</div>` : ''}
-        ${noShoot ? `<p class="notice">No shoot on this date.</p>` : ''}
-        ${r.warning ? `<p class="notice">${e(r.warning)}</p>` : ''}
-        ${state.review ? reviewLine(r) : ''}
-        <div class="actions">${statusButtons(r)}${r.receiptId && !locked && setting('apiKey') ? `<button data-action="scan" data-id="${r.id}">Re-read</button>` : ''}</div>
+          ${field('Date', `expenses.${i}.date`, 'date')}${field('Time', `expenses.${i}.time`, 'time')}${field(`Amount (${cur()})`, `expenses.${i}.total`, 'number', 'min="0" step="any"')}
+          ${field('Vendor', `expenses.${i}.vendor`)}
+          <label>Category<input data-field="expenses.${i}.category" list="category-list" value="${e(r.category)}"></label>
+          <label>Paid by<input data-field="expenses.${i}.paidBy" list="card-list" value="${e(r.paidBy)}" placeholder="e.g. 현대카드 2608"></label>
+          ${field('Location', `expenses.${i}.location`)}${shootInput}${notes}
+        </div>${chips}${extra}
+        <div class="actions">${r.receiptId && setting('apiKey') ? `<button data-action="scan" data-id="${r.id}">Re-read</button>` : ''}<button class="remove" data-action="remove-receipt" data-id="${r.id}">Delete receipt</button></div>
       </div>
+    </div>`;
+}
+
+function expenseRow({ r, i }, names) {
+  const open = openRows.has(r.id), toll = isToll(r);
+  const noShoot = events.length && r.date && !shootSuggestions(r).length;
+  const desc = toll ? (r.route || r.vendor) : r.vendor;
+  return `<div class="xrow status-${r.status} ${open ? 'open' : ''}" id="exp-${r.id}">
+    <div class="xrow-line">
+      <button class="xrow-main" data-action="toggle-row" data-id="${r.id}" aria-expanded="${open}">
+        <span class="x-time">${e(r.time || '—')}</span>
+        <span class="x-kind ${toll ? 'is-toll' : ''}">${toll ? 'Hi-pass' : e(r.category || 'Receipt')}</span>
+        <span class="x-desc">${desc ? e(desc) : '<em>No vendor</em>'}${r.warning ? ' <span class="pill warn small">Check</span>' : ''}</span>
+        <span class="x-shoot">${r.shootDay ? e(r.shootDay) : noShoot ? '<span class="pill warn small">No shoot</span>' : ''}</span>
+        <span class="x-amt">${money(Number(r.total) || 0, cur())}</span>
+        <span class="x-chev" aria-hidden="true">›</span>
+      </button>
+      ${statusSeg(r)}
     </div>
+    ${open ? expenseDetail(r, i, names) : ''}
   </div>`;
 }
 
-function tollPanel(trips) {
+function hipassBar(trips) {
   if (!trips.length) return '';
   const chain = checkBalanceChain(trips.map(({ r }) => ({ date: r.date, time: r.time, amount: Number(r.total), balanceAfter: r.balanceAfter === '' ? '' : Number(r.balanceAfter) })));
-  const billable = trips.filter(({ r }) => isBillable(r));
-  const sum = billable.reduce((n, { r }) => n + Number(r.total || 0), 0);
+  const billed = trips.filter(({ r }) => isBillable(r));
   const notShoot = trips.filter(({ r }) => events.length && !shootSuggestions(r).length);
-  const rows = trips.map(({ r, i }) => {
-    const sugg = shootSuggestions(r);
-    return `<tr class="status-${r.status}">
-      <td>${e(r.date)} ${e(r.time)}</td>
-      <td>${e(r.route || r.vendor)}</td>
-      <td class="num">${money(Number(r.total) || 0, cur())}</td>
-      <td class="num">${r.balanceAfter === '' ? '—' : Number(r.balanceAfter).toLocaleString()}</td>
-      <td><input data-field="expenses.${i}.shootDay" list="sd-${r.id}" value="${e(r.shootDay)}" placeholder="${events.length && !sugg.length ? 'No shoot' : ''}" aria-label="Shoot day"><datalist id="sd-${r.id}">${sugg.map(s => `<option value="${e(s.label)}">`).join('')}</datalist></td>
-      <td><select data-action-change="set-status" data-id="${r.id}" aria-label="Status">${['pending', 'verified', 'check', 'excluded'].map(s => `<option value="${s}" ${r.status === s ? 'selected' : ''}>${STATUS[s]}</option>`).join('')}</select></td>
-    </tr>`;
-  }).join('');
-  const notes = chain.notes.map(n => n.kind === 'topup'
-    ? `<li>Top-up of ${money(n.amount, cur())} before ${e(n.at.date)} ${e(n.at.time)}.</li>`
-    : `<li class="warn">Balance does not continue between ${e(n.after.date)} ${e(n.after.time)} and ${e(n.at.date)} ${e(n.at.time)} (${money(-n.amount, cur())} unaccounted). A trip is missing here, or this is one you excluded.</li>`).join('');
-  return panel('Hi-pass statement', `${plural(trips.length, 'trip')} · ${plural(billable.length, 'billed trip')} · ${money(sum, cur())}`,
-    `<div class="table-scroll"><table class="data-table"><thead><tr><th>Date</th><th>Route</th><th class="num">Toll</th><th class="num">Balance after</th><th>Shoot day</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="check-block ${chain.ok ? 'ok' : 'warn'}">
-      <strong>${chain.checked < 2 ? 'Balance check: not enough balances read.' : chain.ok ? 'Balance check: the balance column continues without gaps.' : 'Balance check: gaps found.'}</strong>
-      ${notes ? `<ul>${notes}</ul>` : ''}
-      ${notShoot.length ? `<p>${plural(notShoot.length, 'trip')} on days with no shoot in your calendar: ${notShoot.map(({ r }) => e(r.date)).filter((d, k, a) => a.indexOf(d) === k).join(', ')}. To leave them out, untick them on the Hi-pass site, print again and import the new statement.</p>` : ''}
-    </div>
-    <div class="button-row">
-      <button data-action="verify-toll-shootdays">Approve shoot days</button>
-      <button data-action="verify-toll-all">Approve all</button>
-      <button class="remove" data-action="remove-toll">Remove</button>
-    </div>`);
+  const when = x => `${shortDate(x.date)} ${e(x.time)}`;
+  const gaps = chain.notes.filter(n => n.kind === 'gap'), topups = chain.notes.filter(n => n.kind === 'topup');
+  const chips = [
+    chain.checked < 2 ? '<span class="pill">Balance not readable</span>'
+      : gaps.length ? `<span class="pill warn">${plural(gaps.length, 'gap')} in balance</span>` : '<span class="pill ok">✓ Balance adds up</span>',
+    notShoot.length ? `<span class="pill warn">${plural(notShoot.length, 'trip')} on a no-shoot day</span>` : '',
+    topups.length ? `<span class="pill">${plural(topups.length, 'top-up')}</span>` : ''
+  ].join('');
+  const gapList = gaps.map(n => `<li>${when(n.after)} → ${when(n.at)} · <strong>${n.amount < 0 ? `${money(-n.amount, cur())} missing` : `+${money(n.amount, cur())} unexplained`}</strong></li>`).join('');
+  return `<div class="check-row">
+      <span class="check-label">Hi-pass</span>
+      <span class="check-body">${plural(trips.length, 'trip')} · ${billed.length} billed · ${money(billed.reduce((n, { r }) => n + Number(r.total || 0), 0), cur())}</span>
+      <div class="check-strip">${chips}${help('<strong>Gap:</strong> the balance jumps, so a trip is not on this statement. Fine if you unticked it on the Hi-pass site.<br><strong>No-shoot day:</strong> not work? Mark it ✕, or untick it on the Hi-pass site and upload the new PDF.<br><strong>Top-up:</strong> automatic recharge, nothing to do.')}</div>
+      <span class="check-actions"><button class="small" data-action="verify-toll-shootdays" title="Mark every trip on a shoot day as Looks right">✓ Shoot-day trips</button><button class="small remove" data-action="remove-toll">Delete Hi-pass</button></span>
+      ${gapList ? `<ul class="gap-list">${gapList}</ul>` : ''}
+    </div>`;
 }
 
 function receiptsView() {
   const f = fmt(), hasKey = Boolean(setting('apiKey'));
-  const all = sortedExpenses(), counts = Object.fromEntries(Object.keys(STATUS).map(k => [k, all.filter(x => x.r.status === k).length]));
-  const tolls = all.filter(x => x.r.source === 'hipass');
-  const others = all.filter(x => x.r.source !== 'hipass' && (filter === 'all' || x.r.status === filter));
+  const all = sortedExpenses();
+  const tolls = all.filter(x => isToll(x.r));
+  const shown = all.filter(x => filter === 'all' || x.r.status === filter);
   const t = totals(state);
   const periodEvents = eventsInRange(events, state.project.shootStart, state.project.shootEnd);
   const names = receiptFileNames(state, f);
-  const cards = (state.expenses.length ? others.map(({ r, i }) => receiptCard(r, i, names)).join('') : '') ||
-    `<p class="empty">${state.expenses.length ? 'Nothing in this view.' : 'No receipts yet.'}</p>`;
-  const cats = Object.entries(t.categories).map(([k, v]) => `${e(k)} ${v.count} · ${money(v.total, cur())}`).join('<span class="sep">|</span>');
   const usedCards = [...new Set(projects.flatMap(p => p.expenses.map(r => r.paidBy)).concat(state.expenses.map(r => r.paidBy)).filter(Boolean))];
 
-  return panel('Receipts', 'Mark each receipt. "Looks right" and "Flag" put it on the invoice; "To review" and "Don\'t bill" leave it off.',
+  const days = new Map();
+  for (const x of shown) { const k = x.r.date || ''; if (!days.has(k)) days.set(k, []); days.get(k).push(x); }
+  const groups = [...days.entries()].sort(([a], [b]) => (a || '0').localeCompare(b || '0')).map(([date, rows]) => {
+    const shoots = [...new Set(date ? rows.flatMap(({ r }) => shootSuggestions(r).map(x => x.label)) : [])];
+    const billed = rows.filter(({ r }) => isBillable(r)).reduce((n, { r }) => n + Number(r.total || 0), 0);
+    return `<section class="day-group">
+      <header class="day-head">
+        <strong>${e(dayLabel(date))}</strong>
+        <span class="day-shoot">${shoots.length ? e(shoots.join(' · ')) : date && events.length ? '<span class="pill warn small">No shoot</span>' : ''}</span>
+        <span class="day-sum">${money(billed, cur())}</span>
+      </header>
+      ${rows.map(x => expenseRow(x, names)).join('')}
+    </section>`;
+  }).join('') || `<p class="empty">${state.expenses.length ? 'Nothing in this view.' : 'No receipts yet. Upload receipts or a Hi-pass statement.'}</p>`;
+
+  const count = k => k === 'all' ? all.length : all.filter(x => x.r.status === k).length;
+  const filters = [['all', 'All'], ['pending', 'To review'], ['verified', '✓ Looks right'], ['check', '⚑ Flagged'], ['excluded', '✕ Not billed']]
+    .map(([k, label]) => `<button class="chip ${filter === k ? 'active' : ''}" data-action="filter" data-value="${k}">${label} <span>${count(k)}</span></button>`).join('');
+  const cats = Object.entries(t.categories).map(([k, v]) => `${e(k)} ${v.count} · ${money(v.total, cur())}`).join('<span class="sep">|</span>');
+
+  return panel('Receipts', `Billed (✓ and ⚑): ${money(t.expenses, cur())}`,
     `${hasKey ? '' : `<p class="notice">Add a Gemini key in <a data-action="open-settings">Settings</a> to read receipts automatically.</p>`}
     <div class="upload-box" id="receipt-dropzone">
       <div class="button-row">
         <label class="file-button primary">Upload receipts<input id="receipt-input" type="file" accept="image/*,application/pdf,.pdf" multiple></label>
         <label class="file-button mobile-only">Take photo<input id="camera-input" type="file" accept="image/*" capture="environment"></label>
-        <button data-action="manual-receipt">Add by hand</button>
-        <span class="hint inline">Receipts and Hi-pass statements · PDF or photo · or drop files here</span>
+        <button data-action="manual-receipt">Add manually</button>
+        <span class="hint inline">PDF or photo, Hi-pass statements too. Or drop files here.</span>
       </div>
     </div>
-    <div class="calendar-line">
-      <span>${events.length ? `Shoot calendar: ${plural(periodEvents.length, 'shoot day')} this period` : 'Upload your shoot calendar (.ics) to check expenses against shoot days.'}</span>
-      <label class="file-button small">${events.length ? 'Update calendar' : 'Upload calendar'}<input id="ics-input" type="file" accept=".ics,text/calendar,.zip"></label>
-      ${events.length ? `<button class="small" data-action="clear-calendar">Remove</button>` : ''}
+    <div class="check-bar">
+      <div class="check-row">
+        <span class="check-label">Calendar</span>
+        <span class="check-body">${events.length ? `${plural(periodEvents.length, 'shoot day')} this period` : 'Upload your shoot calendar (.ics) to match expenses to shoot days.'}</span>
+        <span class="check-actions"><label class="file-button small">${events.length ? 'Replace calendar' : 'Upload calendar'}<input id="ics-input" type="file" accept=".ics,text/calendar,.zip"></label>
+        ${events.length ? `<button class="small remove" data-action="clear-calendar">Delete calendar</button>` : ''}</span>
+      </div>
+      ${hipassBar(tolls)}
     </div>
     <datalist id="category-list">${f.categories.map(c => `<option value="${e(c)}">`).join('')}</datalist>
     <datalist id="card-list">${usedCards.map(c => `<option value="${e(c)}">`).join('')}</datalist>`) +
-    tollPanel(tolls) +
     `<div class="panel">
-      <div class="filter-row">
-        ${[['all', 'All', all.length - tolls.length], ...Object.entries(STATUS).map(([k, v]) => [k, v, all.filter(x => x.r.source !== 'hipass' && x.r.status === k).length])]
-      .map(([k, label, n]) => `<button class="chip ${filter === k ? 'active' : ''}" data-action="filter" data-value="${k}">${label} <span>${n}</span></button>`).join('')}
-      </div>
+      <div class="filter-row">${filters}</div>
       ${cats ? `<p class="category-line">${cats}</p>` : ''}
-      ${cards}
+      <div class="day-list">${groups}</div>
     </div>`;
 }
 
@@ -387,14 +405,14 @@ function invoiceView() {
       ? btn('download-package', 'Submission', '.zip', true, blocks.length ? 'disabled' : '') + btn('download-pdf', '', '.pdf') + btn('download-receipts', 'Receipts', '.zip')
       : btn('download-all', 'All files', '.zip', true) + btn('download-pdf', '', '.pdf') + btn('download-receipts', 'Receipts', '.zip') + btn('download-log', 'Expense log', '.csv');
   const names = fileNames(state, f);
-  const issueList = issues.length ? `<ul class="issue-list">${issues.map(i => `<li class="${i.level}">${e(i.text)}</li>`).join('')}</ul>` : '<p class="ok-line">Everything is reviewed and ready.</p>';
+  const issueList = issues.length ? `<ul class="issue-list">${issues.map(i => `<li class="${i.level}">${e(i.text)}</li>`).join('')}</ul>` : '<p class="ok-line">✓ Ready to send</p>';
 
   const reviewPanel = state.review ? reviewPanelHTML() : '';
   const deliverPanel = panel(crewSubmit ? 'Submit to arki pictures' : 'Deliverables', crewSubmit
     ? 'Send the .zip to arki pictures by email or Drive.'
     : `Files: ${e(sheet ? names.xlsx + ', ' : '')}${e(names.pdf)}, ${e(names.folder)}/ receipts, ${e(names.log)}.`,
     `${issueList}<div class="deliver-grid">${deliver}</div>
-    ${sheet ? `<p class="hint">Pasting into Google Sheets: click the first expense row, press ⌘⇧V, then check the totals.</p>` : ''}`);
+    ${sheet ? `<p class="hint">Google Sheets: click the first expense row, press ⌘⇧V, check the totals.</p>` : ''}`);
 
   const taxPanel = (f.taxInvoice?.enabled !== false && sheet && p.taxType === 'vat') ? taxInvoicePanel(t) : '';
   const stylePanel = sheet ? '' : `<details class="panel style-panel"><summary>Invoice style</summary>
@@ -426,7 +444,7 @@ function taxInvoicePanel(t) {
       ${rows.map(([item, supply, vat]) => `<tr><td>${cell(item, item)}</td><td class="num">${cell(money(supply, c), supply)}</td><td class="num">${cell(money(vat, c), vat)}</td></tr>`).join('')}
     </tbody></table></div>
     ${f.taxInvoice?.note ? `<p class="hint pre">${e(f.taxInvoice.note)}</p>` : ''}
-    <p class="hint">Click a value to copy it. Amount changed after issuing? Issue a 수정세금계산서.</p>`);
+    <p class="hint">Click a value to copy it. Amount changed later? Issue a 수정세금계산서.</p>`);
 }
 
 // ---- Review mode (arki checking a crew submission) ---------------------------------------------
@@ -440,13 +458,20 @@ function reviewPanelHTML() {
   const t = totals(state), cl = state.review.claimed || {}, c = cur();
   const row = (label, claimed, actual) => `<tr><td>${label}</td><td class="num">${money(claimed ?? 0, c)}</td><td class="num">${money(actual, c)}</td><td>${Math.abs((claimed ?? 0) - actual) < 1 ? '✓' : '<strong class="warn">Differs</strong>'}</td></tr>`;
   const queries = state.expenses.filter(r => r.reviewStatus === 'query').length, oks = state.expenses.filter(r => r.reviewStatus === 'ok').length;
-  return panel(`Reviewing ${e(state.contractor.name || 'submission')}`, `Imported ${e(state.review.importedAt.slice(0, 10))} from ${e(state.review.fileName)}. ${plural(oks, 'line')} OK, ${queries} ${queries === 1 ? 'query' : 'queries'}.`,
+  const shared = state.review.kind === 'share', who = state.review.from || state.contractor.name || 'them';
+  const approved = state.review.approvedAt;
+  return panel(shared ? `Shared by ${e(who)}` : `Reviewing ${e(who)}`, `${plural(oks, 'line')} OK · ${queries} ${queries === 1 ? 'query' : 'queries'}${approved ? ` · approved ${e(shortDate(approved.slice(0, 10)))}` : ''}`,
     `<div class="table-scroll"><table class="data-table"><thead><tr><th></th><th class="num">Claimed</th><th class="num">Recalculated</th><th></th></tr></thead><tbody>
       ${row('Work', cl.labor, t.labor)}${row('Expenses', cl.expenses, t.expenses)}${row('Tax', cl.tax, t.tax)}${row('Total', cl.total, t.total)}
     </tbody></table></div>
     <p class="hint">${e(state.contractor.role || '')} · ${e(fmt().entityTypes?.[state.contractor.entityType]?.label || '')} · Business no. ${e(state.contractor.taxId || '—')} · ${e(state.contractor.bankName)} ${e(state.contractor.accountNumber)} (${e(state.contractor.accountHolder || '')})</p>
-    <label class="full">Note to the crew member<textarea data-field="review.note">${e(state.review.note || '')}</textarea></label>
-    <div class="button-row"><button class="primary" data-action="copy-review">Copy feedback</button><button data-action="go-receipts">Check receipts</button></div>`);
+    <label class="full">Note to ${e(who)}<textarea data-field="review.note">${e(state.review.note || '')}</textarea></label>
+    <div class="button-row">
+      <button class="${approved ? '' : 'primary'}" data-action="review-approve">${approved ? 'Approved ✓ · Undo' : 'Approve'}</button>
+      <button data-action="copy-review">Copy feedback</button>
+      <button data-action="go-receipts">Open receipts</button>
+    </div>
+    <p class="hint">Edit or download anything below. Send it back with Share.</p>`, approved ? 'approved-panel' : '');
 }
 
 // ---- Preview ---------------------------------------------------------------------------------------
@@ -517,6 +542,7 @@ function updateField(path, value, el) {
     setPath(path, value);
     if (!state.review) saveProfile(state.contractor);
   } else setPath(path, value);
+  if (/^expenses\.\d+\.route$/.test(path)) state.expenses[Number(path.split('.')[1])].vendor = `하이패스 ${value}`.trim();
   if (path.startsWith('labor.')) delete state.labor[Number(path.split('.')[1])].auto;
 
   const p = state.project;
@@ -547,7 +573,10 @@ async function storeReceiptFile(file) {
 }
 function autoShootDay(x) {
   const s = suggestShootDays(events, x.date, x.time, fmt().returnLabel || 'return');
-  return s.length === 1 ? s[0].label : '';
+  // Before 06:00 it is usually the trip home from the previous day's shoot; otherwise that day's shoot.
+  const early = x.time && x.time < '06:00';
+  const pick = (early && s.find(o => o.kind === 'return')) || s.find(o => o.kind === 'same') || s[0];
+  return pick ? pick.label : '';
 }
 const looksLikeToll = name => /hipass|hi-pass|하이패스/i.test(name);
 async function handleUpload(files) {
@@ -579,13 +608,13 @@ async function handleUpload(files) {
 }
 async function tollFromRecord(rec) {
   const apiKey = setting('apiKey');
-  if (!apiKey) throw new Error('Reading a Hi-pass statement needs a Gemini key (Settings). Without one, add trips with "Add by hand".');
+  if (!apiKey) throw new Error('Hi-pass statements need a Gemini key (Settings).');
   const existing = state.expenses.filter(r => r.source === 'hipass');
-  if (existing.length && !confirm(`This looks like a Hi-pass statement. Replace the current one (${plural(existing.length, 'trip')})?`)) return;
+  if (existing.length && !confirm('Replace the current Hi-pass statement with this one?')) return;
   busy = true; message('Reading the Hi-pass statement…', true);
   try {
     const { cardLast4, trips } = await parseTollStatement(rec, apiKey);
-    if (!trips.length) throw new Error('No trips were found in this file. Check it is the usage statement (사용내역 확인증).');
+    if (!trips.length) throw new Error('No trips found. Is this the 사용내역 확인증?');
     for (const old of existing) if (old.receiptId && !state.expenses.some(r => r !== old && r.receiptId === old.receiptId && r.source !== 'hipass')) { images.delete(old.receiptId); db.remove('receipts', old.receiptId).catch(() => { }); }
     state.expenses = state.expenses.filter(r => r.source !== 'hipass');
     const category = matchCategory('Toll', fmt().categories) || 'Toll';
@@ -596,7 +625,7 @@ async function tollFromRecord(rec) {
       state.expenses.push(x);
     }
     await save(); render();
-    message(`${plural(trips.length, 'trip')} imported. Review them in the Hi-pass table.`);
+    message(`${plural(trips.length, 'Hi-pass trip')} added.`);
   } finally { busy = false; }
 }
 async function rescan(id) {
@@ -625,7 +654,7 @@ function buildWorkbook() {
   const lines = invoiceLines(state, f);
   return fillWorkbook(loadTemplate(f.sheet.base64), f.sheet.mapping, {
     fields: { invoiceDate: p.invoiceDate, invoiceNumber: p.invoiceNumber || p.defaultInvoiceNumber, location: p.location || '', dueDate: f.sheet.mapping.fields.dueDate ? p.dueDate : undefined },
-    lines, roundTax: f.roundTax !== false,
+    lines, roundTax: f.roundTax !== false, alignMoney: f.alignMoney !== false,
     results: { labor: t.labor, expenses: t.expenses, tax: t.tax, total: t.total, count: lines.reduce((n, l) => n + Number(l.qty || 0), 0) }
   });
 }
@@ -694,9 +723,10 @@ const actions = {
   },
   'remove-labor': async id => { state.labor = state.labor.filter(r => r.id !== id); await save(); render(); },
   'manual-receipt': async () => {
-    state.expenses.push(newExpense({ date: state.project.periodMode === 'month' ? '' : today(), currency: cur(), source: 'manual', status: 'pending' }));
+    const x = newExpense({ date: state.project.periodMode === 'month' ? '' : today(), currency: cur(), source: 'manual', status: 'pending' });
+    state.expenses.push(x); openRows.add(x.id);
     filter = 'all'; await save(); render();
-    document.querySelector('.receipt-row:last-of-type')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    document.getElementById(`exp-${x.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   },
   'set-status': async (id, value) => {
     await setStatus(id, value); render();
@@ -704,28 +734,28 @@ const actions = {
   },
   'remove-receipt': async id => {
     const r = state.expenses.find(x => x.id === id);
-    if (!r || !confirm('Delete this receipt and its file?')) return;
+    if (!r || !confirm(r.source === 'hipass' ? 'Delete this Hi-pass trip?' : 'Delete this receipt and its file?')) return;
     state.expenses = state.expenses.filter(x => x.id !== id);
     if (r.receiptId && !state.expenses.some(x => x.receiptId === r.receiptId)) { images.delete(r.receiptId); db.remove('receipts', r.receiptId).catch(() => { }); }
     await save(); render();
   },
   'apply-shootday': async (id, value) => { const r = state.expenses.find(x => x.id === id); r.shootDay = value; await save(); render(); },
   'filter': async (_, value) => { filter = value; render(); },
+  'toggle-row': async id => { openRows.has(id) ? openRows.delete(id) : openRows.add(id); render(); },
   'scan': rescan,
   'verify-toll-shootdays': async () => {
     let n = 0, skipped = 0;
     for (const r of state.expenses.filter(r => r.source === 'hipass' && r.status === 'pending')) {
       if (!events.length || shootSuggestions(r).length) { r.status = 'verified'; if (!r.shootDay) r.shootDay = autoShootDay(r); n++; } else skipped++;
     }
-    await save(); render(); message(`${plural(n, 'trip')} verified${skipped ? `, ${skipped} left for you to decide` : ''}.`);
+    await save(); render(); message(`${plural(n, 'trip')} marked ✓${skipped ? ` · ${skipped} on no-shoot days left to you` : ''}.`);
   },
-  'verify-toll-all': async () => { for (const r of state.expenses.filter(r => r.source === 'hipass' && r.status === 'pending')) r.status = 'verified'; await save(); render(); },
   'remove-toll': async () => {
-    if (!confirm('Remove all Hi-pass trips from this invoice?')) return;
+    if (!confirm('Delete all Hi-pass trips from this invoice?')) return;
     for (const r of state.expenses.filter(r => r.source === 'hipass')) if (r.receiptId) { images.delete(r.receiptId); db.remove('receipts', r.receiptId).catch(() => { }); }
     state.expenses = state.expenses.filter(r => r.source !== 'hipass'); await save(); render();
   },
-  'clear-calendar': async () => { if (!confirm('Remove the imported shoot calendar from this device?')) return; await db.clear('schedule'); events = []; render(); if ($('#settings').open) openSettings(); },
+  'clear-calendar': async () => { if (!confirm('Delete the shoot calendar from this device?')) return; await db.clear('schedule'); events = []; render(); if ($('#settings').open) openSettings(); },
   'open-settings': () => openSettings(),
   'open-profile': () => openProfile(),
   'go-receipts': () => go('receipts'),
@@ -756,6 +786,20 @@ const actions = {
     download(zip(entries), `${base}.zip`, 'application/zip');
     message('Everything downloaded as one zip.');
   }),
+  'share-invoice': () => withBusy('Preparing the shared file…', async () => {
+    requireBasics();
+    const f = fmt(), n = fileNames(state, f);
+    const base = `${(state.project.invoiceNumber || state.project.defaultInvoiceNumber).replace(/[\\/:*?"<>|]/g, '_')}_shared`;
+    const files = await receiptFiles(state, f, getRecord, { all: true });
+    const entries = [
+      { path: `${base}/${n.pdf}`, bytes: new Uint8Array(await invoicePdfBytes()) },
+      ...files.map(x => ({ path: `${base}/receipts/${x.name}`, bytes: x.bytes })),
+      { path: `${base}/${SUBMISSION_FILE}`, bytes: strToU8(JSON.stringify(submissionManifest(state, f, files, { kind: 'share', includeFormat: true }))) }
+    ];
+    download(zip(entries), `${base}.zip`, 'application/zip');
+    message('Shared file saved. Send it any way you like.');
+  }),
+  'review-approve': async () => { state.review.approvedAt = state.review.approvedAt ? null : new Date().toISOString(); await save(); render(); },
   'download-package': () => withBusy('Building submission…', async () => {
     const f = fmt(), blocks = checklist(state, f, { hasFile: id => images.has(id) }).filter(i => i.level === 'block');
     if (blocks.length) throw new Error(blocks[0].text);
@@ -772,7 +816,7 @@ const actions = {
   }),
   'next-period': async () => { await saveChain; await startNextMonth(state); },
   'delete-project': async () => {
-    if (!confirm(`Delete "${projectLabel(state)}" and its receipts from this device?\n\nThis cannot be undone. Files you already downloaded are not affected.`)) return;
+    if (!confirm(`Delete "${projectLabel(state)}"?\nThis can't be undone.`)) return;
     for (const r of state.expenses) if (r.receiptId) await db.remove('receipts', r.receiptId).catch(() => { });
     await db.remove('projects', state.id);
     projects = projects.filter(p => p.id !== state.id);
@@ -811,7 +855,7 @@ function openProfile() {
   const c = { ...state.contractor };
   const f = (label, key, type = 'text', extra = '') => `<label>${label}<input name="${key}" type="${type}" value="${e(c[key] || '')}" ${extra}></label>`;
   $('#profile-form').innerHTML = `
-    <div class="section-head"><div><h2>Profile</h2><p>Your details on freelance and arki pictures crew invoices. Client spreadsheets (like Eyeline) keep the name and bank block from their own sheet.</p></div><button type="button" class="dialog-close" data-close="profile-dialog" aria-label="Close">×</button></div>
+    <div class="section-head"><div><h2>Profile</h2><p>Used on freelance and arki crew invoices. Client spreadsheets keep their own.</p></div><button type="button" class="dialog-close" data-close="profile-dialog" aria-label="Close">×</button></div>
     ${formats.some(x => x.kind === 'sheet') ? `<div class="settings-row"><span class="grow status-text">Copy your details from a client spreadsheet you already use:</span>${formats.filter(x => x.kind === 'sheet').map(x => `<button type="button" data-fill-profile="${x.id}">${e(x.name.replace(/\s*\(.*\)$/, ''))}</button>`).join('')}</div>` : ''}
     <div class="form-grid">
       ${f('Name or company', 'name')}${f('Role / position', 'role', 'text', 'placeholder="e.g. Data wrangler"')}
@@ -821,7 +865,7 @@ function openProfile() {
       ${f('Bank', 'bankName')}${f('Account number', 'accountNumber')}${f('Account holder', 'accountHolder')}
       <label class="full">Payment instructions<textarea name="paymentTerms">${e(c.paymentTerms || '')}</textarea></label>
     </div>
-    <div class="button-row"><label class="file-button">${c.logo ? 'Change logo' : 'Add logo'}<input id="logo-input" type="file" accept="image/*"></label>${c.logo ? '<button type="button" id="remove-logo">Remove logo</button>' : ''}</div>
+    <div class="button-row"><label class="file-button">${c.logo ? 'Replace logo' : 'Upload logo'}<input id="logo-input" type="file" accept="image/*"></label>${c.logo ? '<button type="button" id="remove-logo">Delete logo</button>' : ''}</div>
     <p class="hint">Logo shows on built-in layouts only.</p>
     <div class="dialog-actions"><button type="button" data-close="profile-dialog">Cancel</button><button class="primary" type="submit">Save</button></div>`;
   $('#profile-dialog').showModal();
@@ -941,7 +985,7 @@ function openFormatEditor(format, { isNew = false } = {}) {
     };
     const delBtn = form.querySelector('[data-format-delete]');
     if (delBtn) delBtn.onclick = async () => {
-      if (!confirm(`Delete the format "${format.name}"? Invoices using it switch to the generic format.`)) return;
+      if (!confirm(`Delete "${format.name}"? Its invoices switch to the generic format.`)) return;
       await db.remove('formats', format.id); formats = formats.filter(x => x.id !== format.id);
       for (const p of projects) if (p.formatId === format.id) { p.formatId = 'generic'; await db.put('projects', p); }
       if (state.formatId === format.id) state.formatId = 'generic';
@@ -1016,7 +1060,7 @@ function settingsFormats() {
       <h3>Client formats ${help('A client format is a company\'s own invoice layout, made from one of their past invoice spreadsheets. Add one from the Details tab. Export saves it as a file to use on another device.')}</h3>
       ${list.length ? `<ul class="settings-list">${list.map(f => `<li><span>${e(f.name)}</span>
         <button data-action="settings-edit-format" data-id="${f.id}">Edit</button>
-        <button data-action="settings-export-format" data-id="${f.id}">Export</button>
+        <button data-action="settings-export-format" data-id="${f.id}">Download</button>
         <button class="danger-quiet" data-action="settings-delete-format" data-id="${f.id}">Delete</button></li>`).join('')}</ul>` : '<p class="status-text">No client formats yet.</p>'}
     </section>`;
 }
@@ -1027,7 +1071,7 @@ function settingsBackup() {
       <h3>Backup ${help('Invoices, receipts and formats live only in this browser. Clearing browser data deletes them. A backup is one .zip file with everything; Restore brings it back on this or another device.')}</h3>
       <div class="settings-row">
         <span class="grow status-text ${stale ? 'warn-text' : ''}">Last backup: ${ago(last)} · ${plural(projects.length, 'invoice')}</span>
-        <label class="file-button">Restore<input id="backup-input" type="file" accept=".zip"></label>
+        <label class="file-button">Restore backup<input id="backup-input" type="file" accept=".zip"></label>
         <button data-action="backup">Download backup</button>
       </div>
     </section>`;
@@ -1078,7 +1122,7 @@ async function restoreBackup(file) {
   const raw = entries['wrapsheet-backup.json'];
   if (!raw) throw new Error('This is not a WrapSheet backup.');
   const data = JSON.parse(strFromU8(raw));
-  if (!confirm(`Restore ${plural(data.projects.length, 'invoice')} from ${data.createdAt.slice(0, 10)}? Invoices with the same ID are replaced; others are kept.`)) return;
+  if (!confirm(`Restore ${plural(data.projects.length, 'invoice')} from ${data.createdAt.slice(0, 10)}?`)) return;
   await db.putMany('projects', data.projects);
   if (data.formats?.length) await db.putMany('formats', data.formats);
   if (data.events?.length) { await db.clear('schedule'); await db.putMany('schedule', data.events); }
@@ -1106,9 +1150,9 @@ function openInspector(id) {
   $('#inspect-counter').textContent = `${idx + 1} of ${list.length}`;
   $('#inspect-prev-btn').disabled = idx === 0; $('#inspect-next-btn').disabled = idx === list.length - 1;
   $('#inspect-img-target').src = rec?.imageFull || '';
-  const dis = r.status === 'verified' || r.status === 'excluded' ? 'disabled' : '';
+  const dis = '';
   $('#inspect-form-target').innerHTML = `
-    <span class="badge status-${r.status}">${STATUS[r.status]}</span>
+    <div class="inspect-status"><span class="badge status-${r.status}">${STATUS[r.status]}</span>${statusSeg(r)}</div>
     <div class="form-grid" style="grid-template-columns:1fr 1fr; gap:12px; margin-top:12px">
       ${field('Date', `expenses.${i}.date`, 'date', dis)}${field('Time', `expenses.${i}.time`, 'time', dis)}
       ${field('Vendor', `expenses.${i}.vendor`, 'text', dis)}${field(`Amount (${cur()})`, `expenses.${i}.total`, 'number', `step="any" ${dis}`)}
@@ -1117,7 +1161,7 @@ function openInspector(id) {
       <label class="full">Shoot day<input data-field="expenses.${i}.shootDay" list="sd-${r.id}" value="${e(r.shootDay)}" ${dis}></label>
       <label class="full">Notes<input data-field="expenses.${i}.notes" value="${e(r.notes)}" ${dis}></label>
     </div>
-    <div class="actions">${statusButtons(r)}</div>`;
+`;
   if (!$('#receipt-inspect-modal').open) $('#receipt-inspect-modal').showModal();
 }
 function stepInspector(delta) {
@@ -1171,7 +1215,9 @@ function openNewInvoice() {
   options.push({ kind: 'format', id: 'arki-crew', title: 'arki pictures — crew invoice', sub: 'For crew hired by arki pictures' });
   $('#new-body').innerHTML = `
     <div class="section-head"><div><h2>New invoice</h2></div><button type="button" class="dialog-close" data-close="new-dialog" aria-label="Close">×</button></div>
-    <div class="choice-list">${options.map(o => `<button class="choice" data-new-kind="${o.kind}" data-new-id="${o.id}"><strong>${e(o.title)}</strong><span>${e(o.sub)}</span></button>`).join('')}</div>`;
+    <div class="choice-list">${options.map(o => `<button class="choice" data-new-kind="${o.kind}" data-new-id="${o.id}"><strong>${e(o.title)}</strong><span>${e(o.sub)}</span></button>`).join('')}
+      <label class="choice choice-file"><strong>Open a shared invoice</strong><span>A .zip someone shared from WrapSheet, to check, approve or export</span><input id="shared-input" type="file" accept=".zip,application/zip"></label>
+    </div>`;
   $('#new-dialog').showModal();
 }
 
@@ -1186,24 +1232,38 @@ async function createProject(format) {
   tab = 'details'; location.hash = 'details'; render();
 }
 
+/** Open a shared invoice or a crew submission (.zip) as its own invoice on this device. */
 async function importReview(file) {
   const { manifest, files } = readSubmission(await file.arrayBuffer());
   const s = upgradeProject(manifest.state);
-  s.id = uid(); s.formatId = manifest.formatId || 'arki-crew';
-  s.review = { importedAt: new Date().toISOString(), fileName: file.name, claimed: manifest.claimed, note: '' };
+  const kind = manifest.kind || 'crew';
+  s.id = uid();
+  // A shared invoice brings its client format, so the same spreadsheet can be exported here.
+  if (manifest.format && !formats.some(x => x.id === manifest.format.id)) {
+    await db.put('formats', manifest.format); formats.push(manifest.format);
+  }
+  s.formatId = manifest.formatId || 'arki-crew';
+  s.review = { kind, from: manifest.from || s.contractor.name || '', sharedAt: manifest.createdAt, importedAt: new Date().toISOString(), fileName: file.name, claimed: manifest.claimed, note: '', approvedAt: null };
   for (const r of s.expenses) { r.reviewStatus = ''; r.reviewNote = ''; }
-  await db.put('projects', s); projects.push(s);
+  // New receipt IDs, so opening your own shared file never overwrites the originals.
+  const idMap = new Map(), missing = [];
   for (const [rid, name] of Object.entries(manifest.files || {})) {
     const bytes = files.get(name);
-    if (!bytes) continue;
+    if (!bytes) { missing.push(name); continue; }
     const rec = await readReceiptFile(new File([bytes], name, { type: 'application/pdf' }));
-    rec.id = rid; rec.projectId = s.id;
+    rec.id = uid(); rec.projectId = s.id; rec.name = name;
+    idMap.set(rid, rec.id);
     await db.put('receipts', rec);
   }
-  const missing = s.expenses.filter(r => r.receiptId && !files.get(manifest.files?.[r.receiptId])).length;
+  for (const r of s.expenses) if (r.receiptId) r.receiptId = idMap.get(r.receiptId) || null;
+  await db.put('projects', s); projects.push(s);
+  // Drop the blank invoice a first visit creates, if nothing was ever entered in it.
+  const blank = state && !state.review && !state.labor.length && !state.expenses.length && !state.project.projectTitle;
+  if (blank) { await db.remove('projects', state.id); projects = projects.filter(p => p.id !== state.id); }
   await loadProject(s.id);
   tab = 'invoice'; render();
-  message(`Submission from ${s.contractor.name || 'crew'} imported${missing ? ` · ${missing} receipt file(s) missing` : ''}.`);
+  const who = s.review.from || (kind === 'crew' ? 'crew' : 'someone');
+  message(`${kind === 'crew' ? 'Submission' : 'Shared invoice'} from ${who} opened${missing.length ? ` · ${missing.length} receipt file(s) missing` : ''}.`);
 }
 
 // ---- Events --------------------------------------------------------------------------------------------
@@ -1314,7 +1374,7 @@ document.addEventListener('change', async ev => {
       const list = await readCalendarFile(files[0], { timeZone: setting('timeZone') || 'Asia/Seoul' });
       if (!list.length) throw new Error('No events found in that file.');
       await db.clear('schedule'); await db.putMany('schedule', list); events = list;
-      for (const r of state.expenses) if (!r.shootDay && r.status === 'pending') r.shootDay = autoShootDay(r);
+      for (const r of state.expenses) if (!r.shootDay) r.shootDay = autoShootDay(r);
       await save(); render(); if ($('#settings').open) openSettings(); message(`${plural(list.length, 'calendar event')} imported.`);
     }
     else if (el.id === 'format-input' && /\.json$/i.test(files[0].name)) {
@@ -1329,7 +1389,7 @@ document.addEventListener('change', async ev => {
       if (saved) { await saveFormat(saved); message(`Format "${saved.name}" saved and in use.`); }
     }
     else if (el.id === 'backup-input') await restoreBackup(files[0]);
-    else if (el.id === 'review-input') { $('#settings').close(); await importReview(files[0]); }
+    else if (el.id === 'review-input' || el.id === 'shared-input') { $('#settings').close(); $('#new-dialog').close(); await importReview(files[0]); }
     else if (el.id === 'logo-input') { const logo = await compressImage(files[0], 500, 0.9); state.contractor.logo = logo; setSetting('profileLogo', logo); await save(); openProfile(); }
     el.value = '';
   } catch (error) { el.value = ''; fail(error); }
@@ -1347,6 +1407,7 @@ $('#new-project').addEventListener('click', openNewInvoice);
 $('#settings-button').addEventListener('click', () => openSettings());
 $('#profile-button').addEventListener('click', openProfile);
 $('#delete-project').addEventListener('click', () => actions['delete-project']().catch(fail));
+$('#share-project').addEventListener('click', () => actions['share-invoice']().catch(fail));
 window.addEventListener('hashchange', () => { const next = location.hash.slice(1); if (TABS.includes(next) && !busy && next !== tab) { tab = next; render(); } });
 
 async function boot() {

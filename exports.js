@@ -27,8 +27,10 @@ export async function imageToPdf(dataUrl) {
 }
 
 /** Billable receipts as [{name, bytes, receiptId}] using the format's naming rule. */
-export async function receiptFiles(state, format, getRecord) {
+export async function receiptFiles(state, format, getRecord, { all = false } = {}) {
   const names = receiptFileNames(state, format);
+  // Sharing sends every receipt, billed or not, so the other person sees exactly what you see.
+  if (all) for (const r of state.expenses) if (r.receiptId && !names.has(r.receiptId)) names.set(r.receiptId, null);
   const out = [], used = new Set();
   for (const [rid, name] of names) {
     const rec = await getRecord(rid);
@@ -116,14 +118,15 @@ export const fileNames = (state, format) => ({
 // ---- Crew submission package --------------------------------------------------------------------
 export const SUBMISSION_FILE = 'submission.wrapsheet.json';
 
-export function submissionManifest(state, format, files) {
+export function submissionManifest(state, format, files, { kind = 'crew', includeFormat = false } = {}) {
   const t = totals(state);
   const byId = Object.fromEntries(files.map(f => [f.receiptId, f.name]));
   const clean = structuredClone(state);
   delete clean.contractor.logo;
   clean.review = null;
   return {
-    wrapsheetSubmission: 1, createdAt: new Date().toISOString(), formatId: format.id, formatName: format.name,
+    wrapsheetSubmission: 1, kind, createdAt: new Date().toISOString(), formatId: format.id, formatName: format.name,
+    from: state.contractor.name || '', format: includeFormat && format.kind === 'sheet' ? format : undefined,
     claimed: { labor: t.labor, tax: t.tax, expenses: t.expenses, total: t.total, count: t.count, taxType: state.project.taxType, taxRate: state.project.taxRate },
     files: byId, state: clean
   };
@@ -133,7 +136,7 @@ export function submissionManifest(state, format, files) {
 export function readSubmission(bytes) {
   const entries = unzipSync(new Uint8Array(bytes));
   const manifestPath = Object.keys(entries).find(p => p.endsWith(SUBMISSION_FILE));
-  if (!manifestPath) throw new Error('This zip is not a WrapSheet submission package (no submission.wrapsheet.json).');
+  if (!manifestPath) throw new Error('Not a WrapSheet file.');
   const manifest = JSON.parse(strFromU8(entries[manifestPath]));
   if (manifest.wrapsheetSubmission !== 1) throw new Error('Unsupported submission version.');
   const files = new Map(Object.entries(entries).filter(([p]) => /\/receipts\/[^/]+$/.test(p) || /^receipts\/[^/]+$/.test(p)).map(([p, b]) => [p.split('/').pop(), b]));

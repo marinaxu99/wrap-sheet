@@ -133,7 +133,7 @@ export function renderInvoice(presetId, s) {
             ${s.contractor.logo ? `<img src="${e(s.contractor.logo)}" alt="Logo" class="logo">` : ''}
             <h1>${label('invoiceTitle')}</h1>
             <p style="font-size:12px; font-weight:700;">${text('contractor.name', s.contractor.name || 'Contractor')}${s.contractor.role ? ` · ${e(s.contractor.role)}` : ''}</p>
-            <p style="font-size:10px; color:#555;">${text('contractor.email', s.contractor.email)} · ${text('contractor.phone', s.contractor.phone)} · ID: ${text('contractor.taxId', s.contractor.taxId || 'n/a')}</p>
+            <p style="font-size:10px; color:#555;">${[s.contractor.email, s.contractor.phone, s.contractor.taxId ? `Business no. ${s.contractor.taxId}` : ''].filter(Boolean).map(e).join(' · ')}</p>
           </div>
           <div class="inv-meta">
             <span class="inv-tag"># ${text('project.invoiceNumber', s.project.invoiceNumber)}</span>
@@ -177,7 +177,7 @@ export function renderInvoice(presetId, s) {
         <div style="display:flex; justify-content:space-between; align-items:flex-end; padding-bottom:16px; border-bottom:2px solid #000; margin-bottom:22px;">
           <div>
             <h1 style="font-size:24px; font-weight:800; letter-spacing:-0.5px; margin:0 0 4px; color:#000;">${text('contractor.name', s.contractor.name || 'Contractor')}</h1>
-            <p style="font-size:11px; color:#666; margin:0;">${text('contractor.email', s.contractor.email || '')} · Tax ID: ${text('contractor.taxId', s.contractor.taxId || 'n/a')}</p>
+            <p style="font-size:11px; color:#666; margin:0;">${[s.contractor.email, s.contractor.taxId ? `Tax ID: ${s.contractor.taxId}` : ''].filter(Boolean).map(e).join(' · ')}</p>
           </div>
           <div style="text-align:right;">
             <span style="font-size:9px; font-weight:800; letter-spacing:1.5px; color:var(--invoice-accent, #a8c3d0); display:block; text-transform:uppercase;">INVOICE</span>
@@ -267,7 +267,7 @@ export function renderInvoice(presetId, s) {
         <div style="border:1px solid #333; padding:10px;">
           <span style="color:#777; font-size:8px; font-weight:800; display:block; margin-bottom:4px; letter-spacing:0.5px;">CLAIMANT</span>
           <strong style="display:block; margin-bottom:2px;">${text('contractor.name', s.contractor.name)}</strong>
-          <span style="font-size:10px; color:#555;">ID: ${text('contractor.taxId', s.contractor.taxId || 'n/a')}</span>
+          ${s.contractor.taxId ? `<span style="font-size:10px; color:#555;">ID: ${e(s.contractor.taxId)}</span>` : ''}
         </div>
         <div style="border:1px solid #333; padding:10px;">
           <span style="color:#777; font-size:8px; font-weight:800; display:block; margin-bottom:4px; letter-spacing:0.5px;">PRODUCTION</span>

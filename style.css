@@ -1993,7 +1993,8 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color
 .data-table th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .data-table td { padding: 6px 8px; border-bottom: 1px solid #262c30; vertical-align: middle; }
 .data-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.data-table input, .data-table select { height: 30px; min-height: 30px; padding: 0 8px; font-size: 12px; background: #15181a; border: 1px solid var(--line); border-radius: 6px; width: 100%; min-width: 110px; }
+.data-table input, .data-table select { height: 32px; min-height: 32px; padding: 0 8px; font-size: 12px; background-color: #15181a; border: 1px solid var(--line); border-radius: 6px; width: 100%; min-width: 110px; }
+.data-table select { min-width: 150px; padding-right: 30px !important; }
 .data-table tr.status-excluded td { opacity: .5; text-decoration: line-through; }
 .data-table tr.status-excluded td:last-child, .data-table tr.status-excluded td:nth-last-child(2) { text-decoration: none; }
 .copy-btn { min-height: 22px; height: 22px; padding: 0 6px; font-size: 10px; margin-left: 6px; }
@@ -2144,3 +2145,73 @@ label.file-button input[type="file"], label.file-button-plain input[type="file"]
 
 /* Copy feedback on the clicked value */
 .copy-cell.copied { border-color: var(--green); color: var(--green); }
+
+/* Phone total bar: long action labels wrap instead of being cut off */
+@media (max-width: 760px) {
+  .summary #primary-action-btn { white-space: nowrap; padding: 0 14px; }
+}
+
+.choice-file { position: relative; cursor: pointer; border: 1px dashed var(--line); background: transparent; text-transform: none; letter-spacing: 0; }
+.choice-file input { position: absolute !important; inset: 0; opacity: 0 !important; cursor: pointer; }
+.approved-panel { border-color: #2f4a3a; }
+
+/* Short status chips */
+.check-strip { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.pill { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #252b2f; color: #c8d0d4; border: 1px solid var(--line); }
+.pill.ok { color: var(--green); border-color: #2f4a3a; background: #18231d; }
+.pill.warn { color: #e6c88c; border-color: #5a4a2c; background: #2a2418; }
+.pill.small { height: 24px; font-size: 12px; padding: 0 10px; }
+.gap-list { list-style: none; display: grid; gap: 6px; margin: 0 0 14px; font-size: 13px; color: #c8d0d4; }
+.gap-list li { padding: 8px 12px; border-radius: 8px; background: #2a2418; border: 1px solid #5a4a2c; }
+.gap-list strong { color: #e6c88c; }
+.check-strip .help-text { top: calc(100% + 6px); }
+
+/* Receipts: one list grouped by day */
+.check-bar { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; font-size: 13px; color: #b3bec4; }
+.check-row + .check-row { border-top: 1px solid var(--line); }
+.check-label { min-width: 70px; font-weight: 600; color: #e8eef1; }
+.check-body { flex: 0 1 auto; }
+.check-row .check-strip { margin: 0; }
+.check-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.check-row .gap-list { flex-basis: 100%; margin: 4px 0 0; }
+.day-list { display: grid; gap: 18px; margin-top: 16px; }
+.day-head { display: flex; align-items: baseline; gap: 12px; padding: 0 4px 6px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.day-head strong { color: #e8eef1; font-size: 14px; }
+.day-shoot { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day-sum { font-variant-numeric: tabular-nums; color: #c8d0d4; }
+.xrow { border-bottom: 1px solid var(--line); }
+.xrow-line { display: flex; align-items: center; gap: 10px; }
+.xrow-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 48px 92px minmax(0, 1fr) minmax(0, 170px) 96px 14px; align-items: center; gap: 12px;
+  height: auto; min-height: 44px; padding: 8px 4px; border: 0; border-radius: 6px; background: transparent; color: #dfe6e9; text-align: left; font-size: 13px; font-weight: 400; cursor: pointer; }
+.xrow-main:hover { background: #22282c; }
+.xrow-main > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.x-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.x-kind { font-size: 12px; color: var(--muted); }
+.x-kind.is-toll { justify-self: start; padding: 2px 8px; border-radius: 4px; background: #1f2b33; color: var(--accent); font-weight: 600; }
+.x-desc em { color: var(--muted); }
+.x-shoot { font-size: 12px; color: var(--muted); }
+.x-amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.x-chev { color: var(--muted); transition: transform .15s; }
+.xrow.open .x-chev { transform: rotate(90deg); }
+.xrow.status-excluded .xrow-main { opacity: .45; }
+.xrow.status-excluded .x-amt { text-decoration: line-through; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
+.seg-btn { width: 34px; height: 30px; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: #6f7b83; font-size: 14px; }
+.seg-btn + .seg-btn { border-left: 1px solid var(--line); }
+.seg-btn:hover { background: #262d31; color: #e8eef1; }
+.seg-verified.on { background: #18231d; color: var(--green); }
+.seg-check.on { background: #2a2418; color: #e6c88c; }
+.seg-excluded.on { background: #2b1e1f; color: #e08a8a; }
+.xrow-detail { padding: 12px 4px 16px 60px; }
+.xrow-detail.receipt-card { display: grid; }
+.xrow-detail .actions { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.xrow-detail .actions .remove { margin-left: auto; }
+.inspect-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+@media (max-width: 720px) {
+  .xrow-main { grid-template-columns: 40px minmax(0, 1fr) auto 12px; gap: 8px; }
+  .x-kind, .x-shoot { display: none; }
+  .xrow-detail { padding-left: 4px; }
+  .check-actions { margin-left: 0; }
+  .day-shoot { white-space: normal; }
+}

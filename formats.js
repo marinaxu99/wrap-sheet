@@ -93,25 +93,26 @@ export function memoFor(r, format) {
 export function checklist(state, format, { hasFile = () => true } = {}) {
   const issues = [];
   const get = path => path.split('.').reduce((o, k) => o?.[k], state);
-  for (const path of format.required || []) if (!String(get(path) ?? '').trim()) issues.push({ level: 'block', text: `Missing: ${path.split('.').pop().replace(/([A-Z])/g, ' $1').toLowerCase()}.` });
-  if (format.crew && state.contractor.entityType !== 'freelancer' && !state.contractor.taxId.trim()) issues.push({ level: 'block', text: 'Registered businesses must enter their business registration number.' });
+  const NAMES = { name: 'your name', role: 'your role', email: 'your email', phone: 'your phone', bankName: 'your bank', accountHolder: 'the account holder', accountNumber: 'your account number', projectTitle: 'the production name' };
+  for (const path of format.required || []) if (!String(get(path) ?? '').trim()) { const k = path.split('.').pop(); issues.push({ level: 'block', text: `Add ${NAMES[k] || k}${path.startsWith('contractor') ? ' (Profile)' : ''}.` }); }
+  if (format.crew && state.contractor.entityType !== 'freelancer' && !state.contractor.taxId.trim()) issues.push({ level: 'block', text: 'Add your business registration number (Profile).' });
   const pending = state.expenses.filter(r => r.status === 'pending').length;
   const check = state.expenses.filter(r => r.status === 'check').length;
-  if (pending) issues.push({ level: format.strict ? 'block' : 'warn', text: `${pending} receipt${pending > 1 ? 's' : ''} not reviewed (not billed).` });
-  if (check) issues.push({ level: format.strict ? 'block' : 'warn', text: `${check} flagged item${check > 1 ? 's' : ''} billed. Confirm before sending.` });
+  if (pending) issues.push({ level: format.strict ? 'block' : 'warn', text: `${pending} still "To review", not billed yet.` });
+  if (check) issues.push({ level: format.strict ? 'block' : 'warn', text: `${check} flagged. Check before sending.` });
   const p = state.project, start = p.shootStart, end = p.shootEnd;
   const outside = state.expenses.filter(r => isBillable(r) && r.date && start && end && (r.date < start || r.date > end));
-  if (outside.length) issues.push({ level: 'warn', text: `${outside.length} billed item${outside.length > 1 ? 's fall' : ' falls'} outside ${start} – ${end}.` });
+  if (outside.length) issues.push({ level: 'warn', text: `${outside.length} dated outside this invoice's dates.` });
   const noFile = state.expenses.filter(r => isBillable(r) && (!r.receiptId || !hasFile(r.receiptId)) && !r.notes.trim());
-  if (noFile.length) issues.push({ level: format.strict ? 'block' : 'warn', text: `${noFile.length} billed item${noFile.length > 1 ? 's have' : ' has'} no receipt or note.` });
+  if (noFile.length) issues.push({ level: format.strict ? 'block' : 'warn', text: `${noFile.length} without a receipt or note.` });
   const seen = new Map();
   for (const r of state.expenses.filter(isBillable)) {
     if (r.source === 'hipass') continue;
     const k = `${r.date}|${r.total}|${(r.vendor || '').trim()}`;
-    if (seen.has(k)) issues.push({ level: 'warn', text: `Possible duplicate: ${r.vendor} ${r.date} ${r.total}.` });
+    if (seen.has(k)) issues.push({ level: 'warn', text: `Same receipt twice? ${r.vendor}, ${r.date}.` });
     seen.set(k, r);
   }
-  if (!state.labor.length && format.crew) issues.push({ level: 'block', text: 'Add at least one work line (day rate, prep, travel…).' });
+  if (!state.labor.length && format.crew) issues.push({ level: 'block', text: 'Add your work (Work tab).' });
   return issues;
 }
 

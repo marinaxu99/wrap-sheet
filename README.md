@@ -16,12 +16,18 @@ Invoices and expense receipts for film crew. Runs in the browser, stores everyth
 - *Invoice* → **Submission package (.zip)**. It can't be exported until every receipt is reviewed and the profile is complete.
 - arki pictures opens the zip in Settings → **Review a crew submission**. Totals are recalculated and compared with the claimed totals, each line can be marked OK or Query, and **Copy feedback** writes the reply.
 
+## Sharing an invoice
+
+**Share** (top bar) saves the open invoice as a .zip: every receipt, the invoice PDF, and the client format it uses. The other person opens it with **New invoice → Open a shared invoice**. It opens as its own copy, so receipt IDs are renewed and nothing on their device is overwritten. They can check each line (OK / Query), **Approve**, edit, and export any file, including the client's spreadsheet. To send it back, they use Share too.
+
 ## Receipts
 
 - PDF scans or photos. With a Gemini key (Settings) each receipt is read for date, time, vendor, location, amount actually charged, card and category. Gas-station pre-authorisation and cancellation lines are ignored.
-- Statuses: **To review** (not billed), **Verified**, **Needs check** (billed, flagged for confirmation), **Excluded** (kept, never billed).
-- **Import calendar (.ics)**: Google Calendar → Settings → Import & export → Export. Receipts are matched to shoot days. A receipt before 06:00 also matches the previous day's shoot as a return trip. Receipts on days with no shoot are flagged.
-- **Hi-pass statement**: each trip becomes a line. The "balance after use" column is checked for gaps. A jump in round 10,000s is treated as a top-up; any other break means a missing or excluded trip.
+- One list grouped by day. Receipts and Hi-pass trips sit side by side; each day header shows the shoot and the billed total. Click a row to open its details.
+- Every row has the same status control: **✓ Looks right**, **⚑ Flag** (billed, needs confirming), **✕ Don't bill**. Nothing selected = **To review** (not billed). Click the active one again to undo.
+- **Upload calendar (.ics)**: Google Calendar → Settings → Import & export → Export. Expenses are matched to shoot days; one before 06:00 also matches the previous day's shoot as a return trip. Days with no shoot are marked.
+- **Hi-pass statement**: upload it like a receipt; each trip becomes a row. The "balance after use" column is checked for gaps. A jump in round 10,000s is a top-up; any other break means a missing or excluded trip. **✓ Shoot-day trips** marks every trip on a shoot day as Looks right.
+- Button words: **Upload** brings in a file, **Add** makes a blank entry, **Download** saves a file, **Delete** removes data.
 
 ## Files
 

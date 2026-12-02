@@ -111,7 +111,7 @@ function hashString(str) {
 
 async function askGemini(prompt, payload, apiKey, cacheTag) {
   const cleanKey = apiKey?.trim().replace(/\s+/g, '');
-  if (!cleanKey) throw new Error('Add a Google AI Studio API key in API & Setup to read receipts automatically.');
+  if (!cleanKey) throw new Error('Add a Gemini key in Settings to read receipts.');
   const cacheKey = `wrapsheet_ocr_${cacheTag}_${hashString(payload.data.slice(0, 600) + payload.data.length + prompt.length)}`;
   try { const cached = sessionStorage.getItem(cacheKey); if (cached) return JSON.parse(cached); } catch { }
 
