@@ -1200,23 +1200,46 @@ async function startNextMonth(source) {
   message(`Started ${state.project.invoiceNumber || 'the next invoice'} for ${state.project.month}.`);
 }
 
+async function addClientFormat(file) {
+  if (/\.json$/i.test(file.name)) {
+    const f = importFormat(await file.text());
+    await saveFormat(f); message(`Format "${f.name}" added and in use.`); return;
+  }
+  message('Reading the spreadsheet…', true);
+  const draft = await formatFromSpreadsheet(file);
+  message('');
+  const saved = await openFormatEditor(draft, { isNew: true });
+  if (saved) { await saveFormat(saved); message(`Format "${saved.name}" saved and in use.`); }
+}
 function openNewInvoice() {
   const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  const options = [];
-  for (const f of formats.filter(x => x.kind === 'sheet')) {
+  const clients = formats.filter(x => x.kind === 'sheet').map(f => {
     const last = latestFor(f.id);
     if (last && last.project.periodMode === 'month') {
       const seq = Math.max(...projects.filter(p => p.formatId === f.id).map(p => Number(p.project.sequence) || 0)) + 1;
       const num = f.numbering?.pattern ? fillPattern(f.numbering.pattern, { ...last, project: { ...last.project, sequence: seq } }, f) : '';
-      options.push({ kind: 'next', id: last.id, title: `${f.name} — next month`, sub: `${num ? num + ' · ' : ''}${monthName(shiftMonth(last.project.month, 1))} · same fee, empty receipts` });
-    } else options.push({ kind: 'format', id: f.id, title: f.name, sub: last ? 'New invoice in this format' : 'First invoice in this format' });
-  }
-  options.push({ kind: 'format', id: 'generic', title: 'Freelance invoice (generic)', sub: 'Your own layout, any client' });
-  options.push({ kind: 'format', id: 'arki-crew', title: 'arki pictures — crew invoice', sub: 'For crew hired by arki pictures' });
+      return { kind: 'next', id: last.id, title: f.name, sub: `${num ? num + ' · ' : ''}${monthName(shiftMonth(last.project.month, 1))} · same fee`, go: 'Next month' };
+    }
+    return { kind: 'format', id: f.id, title: f.name, sub: last ? 'Same format, new dates' : 'First invoice in this format', go: 'New' };
+  });
+  const card = (o, cls = '') => `<button class="choice ${cls}" data-new-kind="${o.kind}" data-new-id="${o.id}">
+      <span class="choice-text"><strong>${e(o.title)}</strong><span>${e(o.sub)}</span></span>${o.go ? `<span class="choice-go">${o.go} →</span>` : ''}</button>`;
+  const fileCard = (id, accept, title, sub) => `<label class="choice choice-file"><span class="choice-text"><strong>${title}</strong><span>${sub}</span></span><input id="${id}" type="file" accept="${accept}" hidden></label>`;
   $('#new-body').innerHTML = `
     <div class="section-head"><div><h2>New invoice</h2></div><button type="button" class="dialog-close" data-close="new-dialog" aria-label="Close">×</button></div>
-    <div class="choice-list">${options.map(o => `<button class="choice" data-new-kind="${o.kind}" data-new-id="${o.id}"><strong>${e(o.title)}</strong><span>${e(o.sub)}</span></button>`).join('')}
-      <label class="choice choice-file"><strong>Open a shared invoice</strong><span>A .zip someone shared from WrapSheet, to check, approve or export</span><input id="shared-input" type="file" accept=".zip,application/zip"></label>
+    <h3 class="choice-group">Client formats</h3>
+    <div class="choice-list">
+      ${clients.map(o => card(o, 'client')).join('')}
+      ${fileCard('new-format-input', '.xlsx,.json,application/json', '+ Upload client format', 'A past invoice from the client (.xlsx) or a .wrapformat.json')}
+    </div>
+    <h3 class="choice-group">Built in</h3>
+    <div class="choice-list">
+      ${card({ kind: 'format', id: 'generic', title: 'Freelance invoice', sub: 'Your own layout, any client' })}
+      ${card({ kind: 'format', id: 'arki-crew', title: 'arki pictures crew invoice', sub: 'For crew hired by arki pictures' })}
+    </div>
+    <h3 class="choice-group">Shared with you</h3>
+    <div class="choice-list">
+      ${fileCard('shared-input', '.zip,application/zip', 'Open a shared invoice', 'A .zip from WrapSheet. Check, approve or download it.')}
     </div>`;
   $('#new-dialog').showModal();
 }
@@ -1377,17 +1400,12 @@ document.addEventListener('change', async ev => {
       for (const r of state.expenses) if (!r.shootDay) r.shootDay = autoShootDay(r);
       await save(); render(); if ($('#settings').open) openSettings(); message(`${plural(list.length, 'calendar event')} imported.`);
     }
-    else if (el.id === 'format-input' && /\.json$/i.test(files[0].name)) {
-      const f = importFormat(await files[0].text());
-      await saveFormat(f); message(`Format "${f.name}" added and in use.`);
+    else if (el.id === 'new-format-input') {
+      $('#new-dialog').close(); await saveChain;
+      await createProject(findFormat(formats, 'generic'));
+      await addClientFormat(files[0]);
     }
-    else if (el.id === 'format-input') {
-      message('Reading the spreadsheet…', true);
-      const draft = await formatFromSpreadsheet(files[0]);
-      message('');
-      const saved = await openFormatEditor(draft, { isNew: true });
-      if (saved) { await saveFormat(saved); message(`Format "${saved.name}" saved and in use.`); }
-    }
+    else if (el.id === 'format-input') await addClientFormat(files[0]);
     else if (el.id === 'backup-input') await restoreBackup(files[0]);
     else if (el.id === 'review-input' || el.id === 'shared-input') { $('#settings').close(); $('#new-dialog').close(); await importReview(files[0]); }
     else if (el.id === 'logo-input') { const logo = await compressImage(files[0], 500, 0.9); state.contractor.logo = logo; setSetting('profileLogo', logo); await save(); openProfile(); }
