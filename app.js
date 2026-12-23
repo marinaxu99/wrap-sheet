@@ -591,6 +591,23 @@ function autoShootDay(x, format = fmt()) {
   const pick = (early && s.find(o => o.kind === 'return')) || s.find(o => o.kind === 'same') || s[0];
   return pick ? pick.label : '';
 }
+/** A new calendar replaces old matches: all of the open invoice, and other invoices' receipts on dates it covers. */
+async function rematchShootDays() {
+  const first = events.reduce((d, x) => x.date < d ? x.date : d, '9999'), last = events.reduce((d, x) => x.endDate > d ? x.endDate : d, '');
+  const openId = state.id;
+  let changed = 0;
+  for (const invoiceId of new Set([openId, ...projects.map(p => p.id)])) {
+    const doc = invoiceId === openId ? state : projects.find(p => p.id === invoiceId);
+    if (!doc || doc.review) continue;                    // someone else's shared invoice keeps their matches
+    const format = findFormat(formats, doc.formatId);
+    const applies = r => invoiceId === openId || (r.date >= first && r.date <= last);
+    if (invoiceId !== openId && !doc.expenses.some(r => applies(r) && autoShootDay(r, format) !== r.shootDay)) continue;
+    await editInvoice(invoiceId, d => {
+      for (const r of d.expenses.filter(applies)) { const next = autoShootDay(r, format); if (next !== r.shootDay) { r.shootDay = next; changed++; } }
+    });
+  }
+  return changed;
+}
 const looksLikeToll = name => /hipass|hi-pass|하이패스/i.test(name);
 // Redraw without interrupting whatever is being typed.
 function renderKeepingFocus() {
@@ -1585,8 +1602,8 @@ document.addEventListener('change', async ev => {
       const list = await readCalendarFile(files[0], { timeZone: setting('timeZone') || 'Asia/Seoul' });
       if (!list.length) throw new Error('No events found in that file.');
       await db.clear('schedule'); await db.putMany('schedule', list); events = list;
-      for (const r of state.expenses) if (!r.shootDay) r.shootDay = autoShootDay(r);
-      await save(); render(); if ($('#settings').open) openSettings(); message(`${plural(list.length, 'calendar event')} imported.`);
+      const changed = await rematchShootDays();
+      render(); if ($('#settings').open) openSettings(); message(`${plural(list.length, 'calendar event')} imported · ${plural(changed, 'receipt')} rematched.`);
     }
     else if (el.id === 'new-format-input') {
       $('#new-dialog').close(); await saveChain;
