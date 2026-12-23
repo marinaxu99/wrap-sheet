@@ -2260,3 +2260,23 @@ label.file-button input[type="file"], label.file-button-plain input[type="file"]
 .xrow-fix button, .xrow-fix .file-button { min-height: 32px; height: 32px; margin: 0; padding: 0 12px; font-size: 12px; text-transform: none; letter-spacing: 0; }
 .xrow-fix .file-button, .xrow-detail .actions .file-button { display: inline-flex; align-items: center; cursor: pointer; }
 @media (max-width: 760px) { .xrow-fix { padding-left: 4px; } }
+
+/* Receipt rows: the vendor keeps its room; the shoot name shrinks first and drops out when tight
+   (it is already written on the day heading). */
+.day-list { container-type: inline-size; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 721px) {
+  .xrow-main { grid-template-columns: 48px 72px minmax(0, 2fr) minmax(0, 1fr) 88px 14px; }
+}
+@container (max-width: 640px) {
+  .xrow-main { grid-template-columns: 44px 56px minmax(0, 1fr) 84px 12px; gap: 10px; }
+  .x-shoot { display: none; }
+}
+@container (max-width: 460px) {
+  .xrow-main { grid-template-columns: 40px minmax(0, 1fr) auto 12px; gap: 8px; }
+  .x-kind { display: none; }
+}
+@container (max-width: 640px) {
+  .xrow-main > span.x-desc { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; overflow-wrap: anywhere; }
+}
+
+.inspect-status .seg { margin-left: auto; }

@@ -130,7 +130,10 @@ export function readBook(files, preferredSheet) {
   const fmt = deep(doc, 'sheetFormatPr')[0];
   const defaultColWidth = Number(fmt?.getAttribute('defaultColWidth')) || (Number(fmt?.getAttribute('baseColWidth')) || 8) + 0.63;
   const defaultRowHeight = Number(fmt?.getAttribute('defaultRowHeight')) || 12.75;
-  return { sheets, sheet, cells, rows, cols, styles, theme, tables, gridLines, shared, defaultColWidth, defaultRowHeight };
+  const merges = deep(doc, 'mergeCell').map(m => m.getAttribute('ref'));
+  const pm = deep(doc, 'pageMargins')[0];
+  const margins = Object.fromEntries(['left', 'right', 'top', 'bottom'].map(side => [side, pm?.getAttribute(side) != null ? Math.max(5, Number(pm.getAttribute(side)) * 25.4) : 10]));   // mm
+  return { merges, margins, sheets, sheet, cells, rows, cols, styles, theme, tables, gridLines, shared, defaultColWidth, defaultRowHeight };
 }
 
 const str = cell => cell == null || cell.value == null ? '' : String(cell.value).trim();
@@ -284,15 +287,16 @@ function alignedStyleFactory(files) {
   if (!files['xl/styles.xml']) return () => null;
   const doc = parseXML(strFromU8(files['xl/styles.xml'])), xfsEl = deep(doc, 'cellXfs')[0], cache = new Map();
   let dirty = false;
-  const get = (s, horizontal) => {
-    const key = `${s}:${horizontal}`;
+  const get = (s, horizontal, extra = {}) => {
+    const key = `${s}:${horizontal}:${JSON.stringify(extra)}`;
     if (cache.has(key)) return cache.get(key);
     const xfs = kids(xfsEl, 'xf'), base = xfs[s] || xfs[0];
-    if (kid(base, 'alignment')?.getAttribute('horizontal') === horizontal) { cache.set(key, s); return s; }
+    if (!Object.keys(extra).length && kid(base, 'alignment')?.getAttribute('horizontal') === horizontal) { cache.set(key, s); return s; }
     const copy = base.cloneNode(true);
     let al = kid(copy, 'alignment');
     if (!al) { al = doc.createElementNS(NS, 'alignment'); copy.insertBefore(al, copy.firstChild); }
-    al.setAttribute('horizontal', horizontal);
+    if (horizontal) al.setAttribute('horizontal', horizontal);
+    for (const [name, value] of Object.entries(extra)) al.setAttribute(name, value);
     copy.setAttribute('applyAlignment', '1');
     xfsEl.appendChild(copy);
     xfsEl.setAttribute('count', String(kids(xfsEl, 'xf').length));
@@ -302,6 +306,27 @@ function alignedStyleFactory(files) {
   };
   get.save = () => { if (dirty) files['xl/styles.xml'] = strToU8(serialize(doc)); };
   return get;
+}
+
+/** Give a long list of sites room: merge the cell with its empty neighbours (two columns, two rows) and wrap. */
+function wrapLocation(doc, sheetData, ref, aligned) {
+  const { col, row } = splitRef(ref), c1 = colToNum(col);
+  const covers = range => { const [a, b = a] = range.split(':').map(splitRef); return a.row <= row + 1 && b.row >= row && colToNum(a.col) <= c1 + 1 && colToNum(b.col) >= c1; };
+  if (!deep(doc, 'mergeCell').some(m => covers(m.getAttribute('ref')))) {
+    const empty = [[0, 1], [1, 0], [1, 1]].every(([dr, dc]) => {
+      const c = deep(sheetData, 'c').find(x => x.getAttribute('r') === `${numToCol(c1 + dc)}${row + dr}`);
+      return !c || (!kid(c, 'v') && !kid(c, 'f') && !kid(c, 'is'));
+    });
+    if (!empty) return;
+    let list = deep(doc, 'mergeCells')[0];
+    if (!list) { list = doc.createElementNS(NS, 'mergeCells'); doc.documentElement.insertBefore(list, sheetData.nextSibling); }
+    const m = doc.createElementNS(NS, 'mergeCell');
+    m.setAttribute('ref', `${ref}:${numToCol(c1 + 1)}${row + 1}`);
+    list.appendChild(m);
+    list.setAttribute('count', String(kids(list, 'mergeCell').length));
+  }
+  const cell = cellEl(doc, sheetData, ref), style = aligned(Number(cell.getAttribute('s') || 0), '', { wrapText: '1', vertical: 'center' });
+  if (style !== null) cell.setAttribute('s', style);
 }
 
 /** Expand shared formulas into ordinary ones so rows can be moved safely. */
@@ -426,6 +451,7 @@ export function fillWorkbook(templateBytes, mapping, data) {
   if (dim) { const [a, b] = dim.getAttribute('ref').split(':'); if (b) { const B = splitRef(b); dim.setAttribute('ref', `${a}:${B.col}${Math.max(B.row + delta, newLast)}`); } }
   for (const m of deep(doc, 'mergeCell')) m.setAttribute('ref', shiftSqref(m.getAttribute('ref'), mapRow));
   for (const el of [...deep(doc, 'conditionalFormatting'), ...deep(doc, 'dataValidation')]) if (el.getAttribute('sqref')) el.setAttribute('sqref', shiftSqref(el.getAttribute('sqref'), mapRow));
+  if (F.location) wrapLocation(doc, sheetData, F.location, aligned);
   for (const h of deep(doc, 'hyperlink')) h.setAttribute('ref', shiftSqref(h.getAttribute('ref'), mapRow));
   files[sheetPath] = strToU8(serialize(doc));
   aligned.save?.();
@@ -532,6 +558,15 @@ export function layoutBook(book, { maxCol } = {}) {
     const borders = Object.fromEntries(['left', 'right', 'top', 'bottom'].map(side => [side, bd[side] ? { w: bd[side].style === 'medium' ? 2 : bd[side].style === 'thick' ? 3 : 1, color: hexColor(bd[side].color, theme) || '#000000', dash: /dash|dot/.test(bd[side].style) } : null]));
     out.push({ r, n, text, bg, color, bold, italic: font.i, size: font.sz || 10, align, valign: xf.v === 'center' ? 'middle' : xf.v || 'bottom', wrap: xf.wrap || /\n/.test(text), numeric, borders });
   }
+  // Merged ranges: the first cell takes the whole area, the others show nothing.
+  const at = (r, n) => out[(r - 1) * lastCol + n - 1];
+  for (const range of book.merges || []) {
+    const [a, b] = range.split(':').map(splitRef), r1 = a.row, n1 = colToNum(a.col), r2 = Math.min(b.row, lastRow), n2 = Math.min(colToNum(b.col), lastCol);
+    if (r1 > lastRow || n1 > lastCol) continue;
+    const anchor = at(r1, n1);
+    anchor.cs = n2 - n1 + 1; anchor.rs = r2 - r1 + 1;
+    for (let r = r1; r <= r2; r++) for (let n = n1; n <= n2; n++) if (r !== r1 || n !== n1) Object.assign(at(r, n), { covered: true, text: '', bg: anchor.bg });
+  }
   return { widths, heights, cells: out, lastRow, lastCol };
 }
 
@@ -546,76 +581,129 @@ export function renderBookHTML(book, opts) {
     html += `<tr style="height:${L.heights[r - 1]}px">`;
     for (let n = 1; n <= L.lastCol; n++, k++) {
       const c = L.cells[k];
+      if (c.covered) continue;
       const css = [`text-align:${c.align}`, `vertical-align:${c.valign}`, `font-size:${c.size}pt`, `color:${c.color}`, c.bold ? 'font-weight:700' : '', c.italic ? 'font-style:italic' : '',
         c.bg ? `background:${c.bg}` : '', c.wrap ? 'white-space:pre-wrap' : 'white-space:nowrap',
         ...Object.entries(c.borders).map(([side, b]) => b ? `border-${side}:${b.w}px ${b.dash ? 'dashed' : 'solid'} ${b.color}` : '')].filter(Boolean).join(';');
       // Unwrapped text spills over empty neighbours, as in a spreadsheet.
       const spill = c.text && !c.wrap && !c.numeric;
-      html += `<td style="${css}${spill ? ';position:relative' : ''}">${spill ? `<span class="xl-spill xl-${c.align} xl-v-${c.valign}">${esc(c.text)}</span>` : esc(c.text)}</td>`;
+      html += `<td${c.cs > 1 ? ` colspan="${c.cs}"` : ''}${c.rs > 1 ? ` rowspan="${c.rs}"` : ''} style="${css}${spill ? ';position:relative' : ''}">${spill ? `<span class="xl-spill xl-${c.align} xl-v-${c.valign}">${esc(c.text)}</span>` : esc(c.text)}</td>`;
     }
     html += '</tr>';
   }
   return `${html}</tbody></table>`;
 }
 
-/** Draw the sheet onto a canvas (used for the PDF; independent of html2canvas). Returns { canvas, rowBottoms, width, height } in CSS px. */
-export function renderBookCanvas(book, { maxCol, scale = 2, fontFamily = 'Arial, "Noto Sans KR", WrapKorean, sans-serif' } = {}) {
+// Fonts for the PDF: Liberation Sans has Arial's measurements; Noto Sans KR covers Korean and ₩.
+const PDF_FONTS = {
+  'latin-normal': './vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf', 'latin-bold': './vendor/pdfjs/standard_fonts/LiberationSans-Bold.ttf',
+  'latin-italic': './vendor/pdfjs/standard_fonts/LiberationSans-Italic.ttf', 'latin-bolditalic': './vendor/pdfjs/standard_fonts/LiberationSans-BoldItalic.ttf',
+  'kr-normal': './vendor/NotoSansKR-Regular.ttf', 'kr-bold': './vendor/NotoSansKR-Bold.ttf'
+};
+const fontData = new Map();
+const loadFont = key => {
+  if (!fontData.has(key)) fontData.set(key, fetch(PDF_FONTS[key]).then(async res => {
+    if (!res.ok) throw new Error('A PDF font could not be loaded. Try again while online.');
+    return bytesToBase64(new Uint8Array(await res.arrayBuffer()));
+  }).catch(err => { fontData.delete(key); throw err; }));
+  return fontData.get(key);
+};
+const beyondLatin = /[^\u0000-\u024F\u2010-\u2027\u2030-\u203A€]/;
+const runsOf = text => String(text).match(/[\u0000-\u024F\u2010-\u2027\u2030-\u203A€]+|[^\u0000-\u024F\u2010-\u2027\u2030-\u203A€]+/g) || [];
+const fontKey = (run, c) => beyondLatin.test(run) ? `kr-${c.bold ? 'bold' : 'normal'}` : `latin-${c.bold ? (c.italic ? 'bolditalic' : 'bold') : c.italic ? 'italic' : 'normal'}`;
+
+/** One line per cell edge: neighbours share it, so inner lines match the outline. */
+function gridLines(L) {
+  const edges = new Map();
+  const put = (dir, line, at, s) => { const k = `${dir}:${line}:${at}`, old = edges.get(k); if (!old || s.w > old.s.w) edges.set(k, { dir, line, at, s }); };
+  for (const c of L.cells) {
+    const { left, right, top, bottom } = c.borders;
+    if (left) put('v', c.n - 1, c.r - 1, left);
+    if (right) put('v', c.n, c.r - 1, right);
+    if (top) put('h', c.r - 1, c.n - 1, top);
+    if (bottom) put('h', c.r, c.n - 1, bottom);
+  }
+  return [...edges.values()];
+}
+
+/** Write the sheet into a jsPDF document as real text and lines (sharp at any zoom), breaking pages between rows. */
+export async function renderBookPDF(book, pdf, { maxCol } = {}) {
   const L = layoutBook(book, { maxCol });
   const xs = [0]; for (const w of L.widths) xs.push(xs.at(-1) + w);
   const ys = [0]; for (const h of L.heights) ys.push(ys.at(-1) + h);
   const W = xs.at(-1), H = ys.at(-1);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil(W * scale); canvas.height = Math.ceil(H * scale);
-  const ctx = canvas.getContext('2d');
-  ctx.scale(scale, scale);
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
-  const box = c => ({ x: xs[c.n - 1], y: ys[c.r - 1], w: L.widths[c.n - 1], h: L.heights[c.r - 1] });
-  for (const c of L.cells) if (c.bg) { const b = box(c); ctx.fillStyle = c.bg; ctx.fillRect(b.x, b.y, b.w, b.h); }
-  for (const c of L.cells) {
-    const b = box(c);
-    for (const [side, s] of Object.entries(c.borders)) {
-      if (!s) continue;
-      ctx.strokeStyle = s.color; ctx.lineWidth = s.w; ctx.setLineDash(s.dash ? [3, 2] : []);
-      ctx.beginPath();
-      const o = s.w % 2 ? 0.5 : 0;
-      if (side === 'left') { ctx.moveTo(b.x + o, b.y); ctx.lineTo(b.x + o, b.y + b.h); }
-      if (side === 'right') { ctx.moveTo(b.x + b.w - o, b.y); ctx.lineTo(b.x + b.w - o, b.y + b.h); }
-      if (side === 'top') { ctx.moveTo(b.x, b.y + o); ctx.lineTo(b.x + b.w, b.y + o); }
-      if (side === 'bottom') { ctx.moveTo(b.x, b.y + b.h - o); ctx.lineTo(b.x + b.w, b.y + b.h - o); }
-      ctx.stroke();
-    }
+  const m = book.margins;                                             // the spreadsheet's own page setup: fit to width, any number of pages
+  const unit = (210 - m.left - m.right) / W, pagePx = (297 - m.top - m.bottom) / unit + 0.5;      // mm per sheet px
+  // Over one page, the payment box stays in one piece and moves to the next page.
+  const payment = L.cells.find(c => /^\s*payment (method|details|information)/i.test(c.text))?.r;
+
+  const needed = new Set(['latin-normal']);
+  for (const c of L.cells) if (c.text) for (const run of runsOf(c.text)) needed.add(fontKey(run, c));
+  for (const key of needed) {
+    pdf.addFileToVFS(`${key}.ttf`, await loadFont(key));
+    pdf.addFont(`${key}.ttf`, key, 'normal');
   }
-  ctx.setLineDash([]); ctx.textBaseline = 'alphabetic';
-  for (const c of L.cells) {
-    if (!c.text) continue;
-    const b = box(c), px = c.size * 4 / 3, pad = 3;
-    ctx.font = `${c.italic ? 'italic ' : ''}${c.bold ? '700 ' : ''}${px}px ${fontFamily}`;
-    ctx.fillStyle = c.color;
-    let lines = String(c.text).split('\n');
-    if (c.wrap) {
-      const wrapped = [];
-      for (const line of lines) {
-        let cur = '';
-        for (const word of line.split(/(\s+)/)) {
-          if (ctx.measureText(cur + word).width > b.w - pad * 2 && cur.trim()) { wrapped.push(cur.trimEnd()); cur = word.trimStart(); } else cur += word;
+  const pt = px => px * unit * 72 / 25.4;
+  const widthOf = (text, c, px) => runsOf(text).reduce((sum, run) => { pdf.setFont(fontKey(run, c), 'normal'); return sum + pdf.getStringUnitWidth(run) * px; }, 0);
+  const lines = gridLines(L);
+
+  let first = 0;
+  while (first < L.lastRow) {
+    let last = first + 1;
+    while (last < L.lastRow && ys[last + 1] - ys[first] <= pagePx) last++;
+    if (payment && last < L.lastRow && first < payment - 1 && last >= payment) last = payment - 1;
+    pdf.addPage('a4', 'portrait');
+    const X = x => m.left + x * unit, Y = y => m.top + (y - ys[first]) * unit;
+    const cells = L.cells.filter(c => c.r > first && c.r <= last);
+
+    for (const c of cells) if (c.bg) { pdf.setFillColor(c.bg); pdf.rect(X(xs[c.n - 1]), Y(ys[c.r - 1]), L.widths[c.n - 1] * unit, L.heights[c.r - 1] * unit, 'F'); }
+    for (const { dir, line, at, s } of lines) {
+      if (dir === 'v' ? at < first || at >= last : line < first || line > last) continue;
+      if (dir === 'h' && line === last && last === payment - 1) continue;   // the box's top edge goes with the box
+      pdf.setDrawColor(s.color); pdf.setLineWidth(s.w * unit); pdf.setLineCap('projecting');
+      pdf.setLineDashPattern(s.dash ? [3 * unit, 2 * unit] : [], 0);
+      if (dir === 'v') pdf.line(X(xs[line]), Y(ys[at]), X(xs[line]), Y(ys[at + 1]));
+      else pdf.line(X(xs[at]), Y(ys[line]), X(xs[at + 1]), Y(ys[line]));
+    }
+    pdf.setLineDashPattern([], 0);
+
+    for (const c of cells) {
+      if (!c.text) continue;
+      const b = { x: xs[c.n - 1], y: ys[c.r - 1], w: xs[c.n - 1 + (c.cs || 1)] - xs[c.n - 1], h: ys[c.r - 1 + (c.rs || 1)] - ys[c.r - 1] };
+      if (!b.w) continue;
+      const px = c.size * 4 / 3, pad = 3;
+      let rows = String(c.text).split('\n');
+      if (c.wrap) {
+        const wrapped = [];
+        for (const row of rows) {
+          let cur = '';
+          for (const word of row.split(/(\s+)/)) {
+            if (widthOf(cur + word, c, px) > b.w - pad * 2 && cur.trim()) { wrapped.push(cur.trimEnd()); cur = word.trimStart(); } else cur += word;
+          }
+          wrapped.push(cur);
         }
-        wrapped.push(cur);
+        rows = wrapped;
       }
-      lines = wrapped;
+      const lineH = px * 1.15, blockH = rows.length * lineH;
+      let y = c.valign === 'top' ? b.y + 2 : c.valign === 'middle' ? b.y + (b.h - blockH) / 2 : b.y + b.h - blockH - 2;
+      const clip = c.wrap || c.numeric;                   // only unwrapped text may spill
+      if (clip) { pdf.saveGraphicsState(); pdf.rect(X(b.x), Y(b.y), b.w * unit, b.h * unit, null); pdf.clip(); pdf.discardPath(); }
+      pdf.setTextColor(c.color); pdf.setFontSize(pt(px));
+      for (const row of rows) {
+        const tw = widthOf(row, c, px);
+        let x = c.align === 'right' ? b.x + b.w - pad - tw : c.align === 'center' ? b.x + (b.w - tw) / 2 : b.x + pad;
+        for (const run of runsOf(row)) {
+          pdf.setFont(fontKey(run, c), 'normal');
+          pdf.text(run, X(x), Y(y + px * 0.92));
+          x += pdf.getStringUnitWidth(run) * px;
+        }
+        y += lineH;
+      }
+      if (clip) pdf.restoreGraphicsState();
     }
-    const lineH = px * 1.15, blockH = lines.length * lineH;
-    let y = c.valign === 'top' ? b.y + 2 : c.valign === 'middle' ? b.y + (b.h - blockH) / 2 : b.y + b.h - blockH - 2;
-    ctx.save();
-    if (c.wrap || c.numeric) { ctx.beginPath(); ctx.rect(b.x, b.y, b.w, b.h); ctx.clip(); }   // only unwrapped text may spill
-    for (const line of lines) {
-      const tw = ctx.measureText(line).width;
-      const x = c.align === 'right' ? b.x + b.w - pad - tw : c.align === 'center' ? b.x + (b.w - tw) / 2 : b.x + pad;
-      ctx.fillText(line, x, y + px * 0.92);
-      y += lineH;
-    }
-    ctx.restore();
+    first = last;
   }
-  return { canvas, rowBottoms: ys.slice(1), width: W, height: H };
+  return { width: W, height: H };
 }
 
 export const loadTemplate = base64 => Uint8Array.from(atob(base64), c => c.charCodeAt(0));

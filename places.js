@@ -26,7 +26,7 @@ export function cityOf(text) {
 
 export function sitesOfService(expenses, events, returnLabel = 'return') {
   const billed = [...expenses].filter(r => r.status !== 'excluded').sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  const join = list => [...new Set(list.filter(Boolean))].join(', ');
+  const join = list => [...new Set(list.filter(Boolean))].join(' / ');
   const fromShoots = billed.map(r => {
     if (!r.shootDay) return '';
     const title = r.shootDay.endsWith(` ${returnLabel}`) ? r.shootDay.slice(0, -returnLabel.length - 1) : r.shootDay;

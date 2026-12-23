@@ -124,6 +124,8 @@ export function newExpense(r = {}) {
         id: r.id || uid(),
         receiptId: r.receiptId ?? null,
         source: r.source || (r.receiptId ? 'receipt' : 'manual'),   // receipt | hipass | manual
+        cardFirst: r.cardFirst || '',
+        cardTyped: Boolean(r.cardTyped),
         date: r.date || '',
         time: r.time || '',
         vendor: r.vendor || '',

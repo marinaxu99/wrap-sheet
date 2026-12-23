@@ -1,5 +1,7 @@
 // Receipt intake: images and PDFs, local preview rendering, Gemini OCR.
 
+import { issuerOf } from './cards.js';
+
 const readAsDataURL = blob => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(reader.result);
@@ -171,7 +173,8 @@ Otherwise return a JSON array with one object per separate purchase on the docum
  "location": "short address: city and district, e.g. 충북 음성군 삼성면" or "",
  "total": amount actually charged to the card, a number, "vat": VAT included in the total, a number (0 if not shown),
  "currency": ISO code (default "${currency}"), "category": one of [${list}],
- "paidBy": card as printed, issuer plus last 4 visible digits, e.g. "현대카드 2608"; "" if none,
+ "paidBy": card company only, e.g. "현대카드" (Hyundai, 현대비자 and 현대 플래티넘 are all "현대카드"); "" if no card,
+ "cardNumber": the card number exactly as printed, masks included, e.g. "4448-27**-****-2608"; "" if not printed,
  "warning": short note in English about anything unusual, else ""}
 Rules:
 - Gas station slips often show a pre-authorization (선승인) and its cancellation (취소) before the real charge. Ignore both; use only the final approved amount.
@@ -179,13 +182,13 @@ Rules:
 - If sale date and approval date differ because of midnight, use the approval date and time.
 - Coffee and snacks are "Meal" when Meal is in the list.
 - Never invent a value; use "" when it is not printed.`;
-  const parsed = await askGemini(prompt, ocrPayload(record), apiKey, 'r1', fresh);
+  const parsed = await askGemini(prompt, ocrPayload(record), apiKey, 'r2', fresh);
   const found = Array.isArray(parsed) ? parsed : [parsed];
   if (found[0]?.documentType === 'toll_statement') return [{ documentType: 'toll_statement' }];
   return found.map(i => ({
     vendor: String(i.vendor || '').trim(), date: /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : '', time: hhmm(i.time),
     location: String(i.location || '').trim(), total: num(i.total), vat: num(i.vat) || 0, currency: i.currency || currency,
-    category: matchCategory(i.category, categories), paidBy: String(i.paidBy || '').trim(), warning: String(i.warning || '').trim()
+    category: matchCategory(i.category, categories), paidBy: issuerOf(i.paidBy) || String(i.paidBy || '').trim(), cardFirst: String(i.cardNumber || '').replace(/[\s-]/g, '').match(/^\d{4}/)?.[0] || '', warning: String(i.warning || '').trim()
   }));
 }
 

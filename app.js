@@ -6,9 +6,10 @@ import {
 import { renderInvoice, presets, escapeHTML as e } from './invoice.js';
 import { compressImage, readReceiptFile, isReceiptFile, parseReceipt, parseTollStatement, checkBalanceChain, matchCategory } from './receipt.js';
 import { BUILTIN_FORMATS, findFormat, isSheetFormat, fillPattern, checklist, exportFormat, importFormat, receiptFileNames } from './formats.js';
+import { mainCard, cardLabel } from './cards.js';
 import { sitesOfService } from './places.js';
 import { readCalendarFile, suggestShootDays, eventsInRange } from './schedule.js';
-import { openBook, analyzeBook, fillWorkbook, renderBookHTML, renderBookCanvas, loadTemplate, bytesToBase64, SHEET_CSS, splitRef } from './sheet.js';
+import { openBook, analyzeBook, fillWorkbook, renderBookHTML, renderBookPDF, loadTemplate, bytesToBase64, SHEET_CSS, splitRef } from './sheet.js';
 import {
   download, receiptFiles, expenseLogCSV, invoiceLines, sheetRowsForPaste, copyRich, zip, fileNames,
   submissionManifest, readSubmission, SUBMISSION_FILE, strToU8
@@ -290,7 +291,7 @@ function expenseDetail(r, i, names) {
           ${field('Date', `expenses.${i}.date`, 'date')}${field('Time', `expenses.${i}.time`, 'time')}${field(`Amount (${cur()})`, `expenses.${i}.total`, 'number', 'min="0" step="any"')}
           ${field('Vendor', `expenses.${i}.vendor`)}
           <label>Category<input data-field="expenses.${i}.category" list="category-list" value="${e(r.category)}"></label>
-          <label>Paid by<input data-field="expenses.${i}.paidBy" list="card-list" value="${e(r.paidBy)}" placeholder="e.g. 현대카드 2608"></label>
+          <label>Paid by<input data-field="expenses.${i}.paidBy" list="card-list" value="${e(r.paidBy)}" placeholder="e.g. 현대카드 4448"></label>
           ${field('Location', `expenses.${i}.location`)}${shootInput}${notes}
         </div>${chips}${extra}
         <div class="actions">${r.receiptId && setting('apiKey') ? `<button data-action="scan" data-id="${r.id}">Scan again</button>` : ''}${replaceButton(r)}<button class="remove" data-action="remove-receipt" data-id="${r.id}">Delete receipt</button></div>
@@ -556,6 +557,7 @@ function updateField(path, value, el) {
   if (/^expenses\.\d+\.route$/.test(path)) state.expenses[Number(path.split('.')[1])].vendor = `하이패스 ${value}`.trim();
   const typed = /^expenses\.(\d+)\.(date|total)$/.exec(path);
   if (typed) { const x = state.expenses[Number(typed[1])]; if (x.date && Number(x.total) && /^(Not read|Could not read)/.test(x.warning || '')) x.warning = ''; }
+  if (/^expenses\.\d+\.paidBy$/.test(path)) state.expenses[Number(path.split('.')[1])].cardTyped = true;
   if (path.startsWith('labor.')) delete state.labor[Number(path.split('.')[1])].auto;
 
   const p = state.project;
@@ -607,6 +609,15 @@ async function rematchShootDays() {
     });
   }
   return changed;
+}
+/** Write every card the same way, using the card you use most for lines that lack its digits. */
+async function tidyCards() {
+  const openId = state.id, docs = [state, ...projects.filter(p => p.id !== openId)].filter(p => !p.review);
+  const main = mainCard(docs.flatMap(p => p.expenses));
+  for (const doc of docs) {
+    if (!doc.expenses.some(r => cardLabel(r, main) !== String(r.paidBy || '').trim())) continue;
+    await editInvoice(doc.id, d => { for (const r of d.expenses) r.paidBy = cardLabel(r, main); });
+  }
 }
 const looksLikeToll = name => /hipass|hi-pass|하이패스/i.test(name);
 // Redraw without interrupting whatever is being typed.
@@ -671,6 +682,7 @@ async function runReader() {
         message(setting('apiKey') ? `${plural(batch.total, 'file')} added · ${batch.read} read${batch.failed ? ` · ${batch.failed} need typing` : ''}.` : `${plural(batch.total, 'file')} added. Type in the details.`);
       }
       showProgress();
+      if (!batches.has(job.invoiceId)) await tidyCards();
     }
   } finally { readers--; }
 }
@@ -778,6 +790,7 @@ async function rescan(id) {
     Object.assign(r, Object.fromEntries(Object.entries(item).filter(([, v]) => v !== '' && v !== undefined)), { status: 'pending', warning: item.warning || '' });
     if (!r.shootDay) r.shootDay = autoShootDay(r, format);
   });
+  await tidyCards();
   message(problem ? unreadNote(problem) : 'Read again.');
 }
 
@@ -836,27 +849,13 @@ async function invoicePdfBytes() {
     }).from(root.firstElementChild).outputPdf('arraybuffer');
   } finally { root.remove(); }
 }
-/** Spreadsheet formats: draw the sheet to a canvas, scale onto A4 pages, break pages between rows. */
+/** Spreadsheet formats: write the sheet onto A4 pages as text and lines. */
 async function sheetPdfBytes() {
   const f = fmt();
-  await document.fonts.load('10pt WrapKorean').catch(() => { });
-  const { canvas, rowBottoms, width: W, height: H } = renderBookCanvas(openBook(buildWorkbook(), f.sheet.mapping.sheet), { maxCol: f.sheet.mapping.maxCol, scale: 2.5 });
   const dummy = document.createElement('div'); dummy.style.height = '1px'; document.body.append(dummy);
-  const pdf = await window.html2pdf().set({ margin: 0, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' } }).from(dummy).toPdf().get('pdf');
+  const pdf = await window.html2pdf().set({ margin: 0, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait', compress: true } }).from(dummy).toPdf().get('pdf');
   dummy.remove();
-  const margin = 10, pageW = 210 - margin * 2, pageH = 297 - margin * 2;
-  const mmPerPx = pageW / W, pagePx = pageH / mmPerPx, ratio = canvas.width / W;
-  let start = 0;
-  while (start < H - 1) {
-    let end = Math.min(H, start + pagePx);
-    if (end < H) { const cut = rowBottoms.filter(y => y > start + 40 && y <= end).at(-1); if (cut) end = cut; }
-    const slice = document.createElement('canvas');
-    slice.width = canvas.width; slice.height = Math.ceil((end - start) * ratio);
-    slice.getContext('2d').drawImage(canvas, 0, Math.floor(start * ratio), canvas.width, slice.height, 0, 0, slice.width, slice.height);
-    pdf.addPage('a4', 'portrait');
-    pdf.addImage(slice.toDataURL('image/jpeg', 0.95), 'JPEG', margin, margin, pageW, (end - start) * mmPerPx);
-    start = end;
-  }
+  await renderBookPDF(openBook(buildWorkbook(), f.sheet.mapping.sheet), pdf, { maxCol: f.sheet.mapping.maxCol });
   pdf.deletePage(1);
   return pdf.output('arraybuffer');
 }
@@ -887,8 +886,19 @@ const actions = {
     document.getElementById(`exp-${x.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   },
   'set-status': async (id, value) => {
-    await setStatus(id, value); render();
-    if ($('#receipt-inspect-modal').open) openInspector(id);
+    const viewing = $('#receipt-inspect-modal').open, expanded = openRows.has(id);
+    // Note the next one before marking, since marking can move this one out of the current filter.
+    const order = (viewing ? inspectable() : sortedExpenses().filter(x => filter === 'all' || x.r.status === filter)).map(x => x.r.id);
+    const next = order[order.indexOf(id) + 1];
+    await setStatus(id, value);
+    const advance = value !== 'pending';          // unmarking stays put
+    if (advance && !viewing && expanded) { openRows.delete(id); if (next) openRows.add(next); }
+    render();
+    if (viewing) {
+      if (advance && next) openInspector(next);
+      else if (advance) { $('#receipt-inspect-modal').close(); message('That was the last one.'); }
+      else openInspector(id);
+    } else if (advance && expanded && next) document.getElementById(`exp-${next}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   },
   'remove-receipt': async id => {
     const r = state.expenses.find(x => x.id === id);
@@ -951,7 +961,7 @@ const actions = {
   'share-invoice': () => withBusy('Preparing the shared file…', async () => {
     requireBasics();
     const f = fmt(), n = fileNames(state, f);
-    const base = `${(state.project.invoiceNumber || state.project.defaultInvoiceNumber).replace(/[\\/:*?"<>|]/g, '_')}_shared`;
+    const base = `wrapsheet_${(state.project.invoiceNumber || state.project.defaultInvoiceNumber).replace(/[\\/:*?"<>|]/g, '_')}`;
     const files = await receiptFiles(state, f, getRecord, { all: true });
     const entries = [
       { path: `${base}/${n.pdf}`, bytes: new Uint8Array(await invoicePdfBytes()) },
@@ -1305,7 +1315,8 @@ function openInspector(id) {
   $('#inspect-img-target').src = rec?.imageFull || '';
   const dis = '';
   $('#inspect-form-target').innerHTML = `
-    <div class="inspect-status"><span class="badge status-${r.status}">${STATUS[r.status]}</span>${statusSeg(r)}</div>
+    <div class="inspect-status"><span class="badge status-${r.status}">${STATUS[r.status]}</span>${events.length && r.date && !shootSuggestions(r).length ? '<span class="pill warn small">No shoot</span>' : ''}${statusSeg(r)}</div>
+    ${r.warning ? `<p class="notice">${e(r.warning)}</p>` : !r.date || !Number(r.total) ? '<p class="notice">Date or amount is missing.</p>' : ''}
     <div class="form-grid" style="grid-template-columns:1fr 1fr; gap:12px; margin-top:12px">
       ${field('Date', `expenses.${i}.date`, 'date', dis)}${field('Time', `expenses.${i}.time`, 'time', dis)}
       ${field('Vendor', `expenses.${i}.vendor`, 'text', dis)}${field(`Amount (${cur()})`, `expenses.${i}.total`, 'number', `step="any" ${dis}`)}
@@ -1674,6 +1685,7 @@ async function boot() {
     const existing = projects.find(p => p.id === current) || [...projects].sort((a, b) => b.updatedAt - a.updatedAt)[0];
     tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'details';
     if (existing) await loadProject(existing.id); else await createProject(BUILTIN_FORMATS[0]);
+    await tidyCards();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { });
   } catch (error) { fail(error); }
 }
