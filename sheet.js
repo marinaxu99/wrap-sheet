@@ -329,6 +329,64 @@ function wrapLocation(doc, sheetData, ref, aligned) {
   if (style !== null) cell.setAttribute('s', style);
 }
 
+/**
+ * Google Sheets drops a table's custom colours on import and shows whatever is in the cells underneath.
+ * So write the header colour and stripes into the cells themselves, then remove the table wrapper.
+ */
+function bakeTableLook(files, sheetName) {
+  const book = readBook(files, sheetName);
+  if (!book.tables.length || !files['xl/styles.xml']) return;
+  const sheetPath = book.sheet.path, doc = parseXML(strFromU8(files[sheetPath]));
+  if (deep(doc, 'f').some(f => f.textContent.includes('['))) return;      // formulas that name the table need it
+  const look = layoutBook(book);
+  const styles = parseXML(strFromU8(files['xl/styles.xml']));
+  const list = name => deep(styles, name)[0], cache = new Map();
+  const add = (parent, el) => { parent.appendChild(el); const n = kids(parent, el.localName).length; parent.setAttribute('count', String(n)); return n - 1; };
+  const make = (name, attrs = {}) => { const el = styles.createElementNS(NS, name); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+  const argb = color => `FF${color.replace('#', '').slice(-6).toUpperCase()}`;
+  const styleFor = (base, bg, color, bold) => {
+    const key = [base, bg, color, bold].join('|');
+    if (cache.has(key)) return cache.get(key);
+    const xfs = list('cellXfs'), xf = (kids(xfs, 'xf')[base] || kids(xfs, 'xf')[0]).cloneNode(true);
+    let fillId = 0;
+    if (bg) {
+      const fill = make('fill'), pattern = make('patternFill', { patternType: 'solid' });
+      pattern.append(make('fgColor', { rgb: argb(bg) }), make('bgColor', { rgb: argb(bg) }));
+      fill.append(pattern); fillId = add(list('fills'), fill);
+    }
+    const fonts = list('fonts'), font = kids(fonts, 'font')[Number(xf.getAttribute('fontId') || 0)].cloneNode(true);
+    for (const old of [...kids(font, 'color'), ...(bold ? kids(font, 'b') : [])]) old.remove();
+    if (bold) font.insertBefore(make('b'), font.firstChild);
+    font.append(make('color', { rgb: argb(color) }));
+    xf.setAttribute('fontId', String(add(fonts, font))); xf.setAttribute('fillId', String(fillId));
+    xf.setAttribute('applyFill', '1'); xf.setAttribute('applyFont', '1');
+    const id = add(xfs, xf); cache.set(key, id);
+    return id;
+  };
+  const sheetData = deep(doc, 'sheetData')[0];
+  for (const t of book.tables) {
+    const [a, b] = t.ref.split(':').map(splitRef);
+    for (let r = a.row; r <= b.row; r++) for (let n = colToNum(a.col); n <= colToNum(b.col); n++) {
+      const want = look.cells[(r - 1) * look.lastCol + n - 1];
+      if (!want) continue;
+      const cell = cellEl(doc, sheetData, `${numToCol(n)}${r}`);
+      cell.setAttribute('s', String(styleFor(Number(cell.getAttribute('s') || 0), want.bg, want.color, want.bold)));
+    }
+  }
+  for (const el of deep(doc, 'tableParts')) el.remove();
+  const relsPath = relsPathOf(sheetPath), rels = parseXML(strFromU8(files[relsPath]));
+  for (const r of kids(rels.documentElement, 'Relationship')) if (/\/table$/.test(r.getAttribute('Type'))) r.remove();
+  const types = parseXML(strFromU8(files['[Content_Types].xml']));
+  for (const t of book.tables) {
+    delete files[t.path];
+    for (const o of kids(types.documentElement, 'Override')) if (o.getAttribute('PartName') === `/${t.path}`) o.remove();
+  }
+  files[sheetPath] = strToU8(serialize(doc));
+  files[relsPath] = strToU8(serialize(rels));
+  files['[Content_Types].xml'] = strToU8(serialize(types));
+  files['xl/styles.xml'] = strToU8(serialize(styles));
+}
+
 /** Expand shared formulas into ordinary ones so rows can be moved safely. */
 function expandSharedFormulas(doc, sheetName) {
   const masters = new Map();
@@ -451,7 +509,8 @@ export function fillWorkbook(templateBytes, mapping, data) {
   if (dim) { const [a, b] = dim.getAttribute('ref').split(':'); if (b) { const B = splitRef(b); dim.setAttribute('ref', `${a}:${B.col}${Math.max(B.row + delta, newLast)}`); } }
   for (const m of deep(doc, 'mergeCell')) m.setAttribute('ref', shiftSqref(m.getAttribute('ref'), mapRow));
   for (const el of [...deep(doc, 'conditionalFormatting'), ...deep(doc, 'dataValidation')]) if (el.getAttribute('sqref')) el.setAttribute('sqref', shiftSqref(el.getAttribute('sqref'), mapRow));
-  if (F.location) wrapLocation(doc, sheetData, F.location, aligned);
+  // A short list stays on its one line, as on the sent invoice; only a long one gets the wrapped block.
+  if (F.location && String(data.fields.location || '').length > 45) wrapLocation(doc, sheetData, F.location, aligned);
   for (const h of deep(doc, 'hyperlink')) h.setAttribute('ref', shiftSqref(h.getAttribute('ref'), mapRow));
   files[sheetPath] = strToU8(serialize(doc));
   aligned.save?.();
@@ -479,6 +538,7 @@ export function fillWorkbook(templateBytes, mapping, data) {
     for (const o of kids(ct.documentElement, 'Override')) if (/calcChain/.test(o.getAttribute('PartName'))) o.remove();
     files['[Content_Types].xml'] = strToU8(serialize(ct));
   }
+  bakeTableLook(files, sheetName);
   return zipSync(files, { level: 6 });
 }
 
