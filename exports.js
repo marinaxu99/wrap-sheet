@@ -122,7 +122,6 @@ export function submissionManifest(state, format, files, { kind = 'crew', includ
   const t = totals(state);
   const byId = Object.fromEntries(files.map(f => [f.receiptId, f.name]));
   const clean = structuredClone(state);
-  delete clean.contractor.logo;
   clean.review = null;
   return {
     wrapsheetSubmission: 1, kind, createdAt: new Date().toISOString(), formatId: format.id, formatName: format.name,
@@ -139,7 +138,8 @@ export function readSubmission(bytes) {
   if (!manifestPath) throw new Error('Not a WrapSheet file.');
   const manifest = JSON.parse(strFromU8(entries[manifestPath]));
   if (manifest.wrapsheetSubmission !== 1) throw new Error('Unsupported submission version.');
-  const files = new Map(Object.entries(entries).filter(([p]) => /\/receipts\/[^/]+$/.test(p) || /^receipts\/[^/]+$/.test(p)).map(([p, b]) => [p.split('/').pop(), b]));
+  // Receipts are looked up by the file names the manifest lists, whichever folder they sit in.
+  const files = new Map(Object.entries(entries).filter(([p]) => /\.pdf$/i.test(p) && !p.startsWith('__MACOSX')).map(([p, b]) => [p.split('/').pop(), b]));
   return { manifest, files };
 }
 

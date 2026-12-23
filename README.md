@@ -18,7 +18,7 @@ Invoices and expense receipts for film crew. Runs in the browser, stores everyth
 
 ## Sharing an invoice
 
-**Share** (top bar) saves the open invoice as a .zip: every receipt, the invoice PDF, and the client format it uses. The other person opens it with **New invoice → Open a shared invoice**. It opens as its own copy, so receipt IDs are renewed and nothing on their device is overwritten. They can check each line (OK / Query), **Approve**, edit, and export any file, including the client's spreadsheet. To send it back, they use Share too.
+**Share** (top bar) saves the open invoice as a .zip: every receipt, the invoice PDF, and the client format it uses. The other person opens it with **New invoice → Open from file (.zip)**. It opens as its own copy, so receipt IDs are renewed and nothing on their device is overwritten. They can check each line (OK / Query), **Approve**, edit, and export any file, including the client's spreadsheet. To send it back, they use Share too.
 
 ## Receipts
 
@@ -28,6 +28,11 @@ Invoices and expense receipts for film crew. Runs in the browser, stores everyth
 - **Upload calendar (.ics)**: Google Calendar → Settings → Import & export → Export. Expenses are matched to shoot days; one before 06:00 also matches the previous day's shoot as a return trip. Days with no shoot are marked.
 - **Hi-pass statement**: upload it like a receipt; each trip becomes a row. The "balance after use" column is checked for gaps. A jump in round 10,000s is a top-up; any other break means a missing or excluded trip. **✓ Shoot-day trips** marks every trip on a shoot day as Looks right.
 - Button words: **Upload** brings in a file, **Add** makes a blank entry, **Download** saves a file, **Delete** removes data.
+
+## Reopening, location, uploads
+- **Download all files** also saves the invoice data, so the same .zip opens again with **New invoice → Open from file (.zip)**. Receipts that aren't billed go in `_not_billed/`, not in the receipts folder.
+- **Location / site of services** fills with city names from the matched shoot days (receipt addresses if there are none). Type your own to override; clear it to go back to automatic.
+- Uploaded receipts appear one by one as each is read.
 
 ## Files
 

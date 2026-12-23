@@ -2225,3 +2225,20 @@ label.file-button input[type="file"], label.file-button-plain input[type="file"]
 .choice:hover .choice-go { color: var(--accent); }
 .choice-file { position: relative; cursor: pointer; border: 1px dashed var(--line); background: transparent; padding: 12px 18px; }
 .choice-file .choice-text strong { font-size: 14px; }
+
+/* Fewer labels: spacing separates the groups */
+#new-body .choice-list + .choice-list { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
+.section-head h2 .help-btn, h3.sub .help-btn { margin-left: 8px; vertical-align: middle; }
+.section-head h2 .help-text, h3.sub .help-text { font-size: 13px; font-weight: 400; text-transform: none; letter-spacing: 0; line-height: 1.5; }
+.section-head h2, h3.sub { position: relative; }
+
+/* Structured "?" notes */
+.help-text { width: min(380px, 84vw); max-height: min(360px, 60vh); overflow-y: auto; padding: 14px 16px; border-radius: 10px; font-size: 13px !important; font-weight: 400; line-height: 1.45; text-align: left; text-transform: none; letter-spacing: 0; white-space: normal; font-family: var(--font-body); cursor: auto; }
+.help-title { display: block; font-size: 13px; font-weight: 700; color: #fff; margin-bottom: 4px; }
+.help-row { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-top: 1px solid #ffffff14; }
+.help-row b { font-weight: 600; color: var(--accent); overflow-wrap: anywhere; }
+.help-row span { color: #d4dce0; overflow-wrap: anywhere; }
+.help-steps { display: block; border-top: 1px solid #ffffff14; margin-top: 2px; padding-top: 8px; }
+.help-step { display: flex; gap: 10px; padding: 3px 0; }
+.help-step i { flex: 0 0 18px; height: 18px; border-radius: 50%; background: #ffffff1a; font-style: normal; font-size: 11px; text-align: center; line-height: 18px; }
+.help-step em { font-style: normal; font-weight: 600; color: #fff; }
