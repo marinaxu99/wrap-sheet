@@ -109,11 +109,11 @@ function hashString(str) {
   return hash.toString(36);
 }
 
-async function askGemini(prompt, payload, apiKey, cacheTag) {
+async function askGemini(prompt, payload, apiKey, cacheTag, fresh = false) {
   const cleanKey = apiKey?.trim().replace(/\s+/g, '');
   if (!cleanKey) throw new Error('Add a Gemini key in Settings to read receipts.');
   const cacheKey = `wrapsheet_ocr_${cacheTag}_${hashString(payload.data.slice(0, 600) + payload.data.length + prompt.length)}`;
-  try { const cached = sessionStorage.getItem(cacheKey); if (cached) return JSON.parse(cached); } catch { }
+  try { const cached = !fresh && sessionStorage.getItem(cacheKey); if (cached) return JSON.parse(cached); } catch { }
 
   let lastError = null;
   for (const model of MODEL_TIERS) {
@@ -162,7 +162,7 @@ export function matchCategory(raw, categories) {
 }
 
 /** Read an ordinary receipt. Returns one or more line items. */
-export async function parseReceipt(record, apiKey, { currency = 'KRW', categories = [] } = {}) {
+export async function parseReceipt(record, apiKey, { currency = 'KRW', categories = [], fresh = false } = {}) {
   const list = categories.length ? categories.join(', ') : 'Gas, Meal, Toll, Parking, Supplies, Other';
   const prompt = `You read production expense receipts (often Korean card slips, scanned to PDF).
 If the document is a Korean Hi-pass toll usage statement (하이패스 사용내역/이용내역 확인증, a table of many toll trips), return exactly [{"documentType": "toll_statement"}] and nothing else.
@@ -179,7 +179,7 @@ Rules:
 - If sale date and approval date differ because of midnight, use the approval date and time.
 - Coffee and snacks are "Meal" when Meal is in the list.
 - Never invent a value; use "" when it is not printed.`;
-  const parsed = await askGemini(prompt, ocrPayload(record), apiKey, 'r1');
+  const parsed = await askGemini(prompt, ocrPayload(record), apiKey, 'r1', fresh);
   const found = Array.isArray(parsed) ? parsed : [parsed];
   if (found[0]?.documentType === 'toll_statement') return [{ documentType: 'toll_statement' }];
   return found.map(i => ({

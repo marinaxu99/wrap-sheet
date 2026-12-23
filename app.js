@@ -293,27 +293,35 @@ function expenseDetail(r, i, names) {
           <label>Paid by<input data-field="expenses.${i}.paidBy" list="card-list" value="${e(r.paidBy)}" placeholder="e.g. 현대카드 2608"></label>
           ${field('Location', `expenses.${i}.location`)}${shootInput}${notes}
         </div>${chips}${extra}
-        <div class="actions">${r.receiptId && setting('apiKey') ? `<button data-action="scan" data-id="${r.id}">Re-read</button>` : ''}<button class="remove" data-action="remove-receipt" data-id="${r.id}">Delete receipt</button></div>
+        <div class="actions">${r.receiptId && setting('apiKey') ? `<button data-action="scan" data-id="${r.id}">Scan again</button>` : ''}${replaceButton(r)}<button class="remove" data-action="remove-receipt" data-id="${r.id}">Delete receipt</button></div>
       </div>
     </div>`;
 }
 
+const replaceButton = r => `<label class="file-button">Upload again<input type="file" data-replace="${r.id}" accept="image/*,.pdf" hidden></label>`;
 function expenseRow({ r, i }, names) {
   const open = openRows.has(r.id), toll = isToll(r);
-  const noShoot = events.length && r.date && !shootSuggestions(r).length;
+  const reading = scanning.has(r.id);
+  const unread = !toll && r.source === 'receipt' && r.status !== 'excluded' && (!r.date || !Number(r.total));
+  const act = `data-id="${r.id}"`;
+  const fix = reading ? '<div class="xrow-fix"><span>Reading…</span></div>'
+    : open || toll ? ''
+    : unread ? `<div class="xrow-fix"><span>${e(r.warning || 'Date or amount is missing.')}</span>${r.receiptId ? `<button data-inspect-id="${r.id}">Type it in</button>${setting('apiKey') ? `<button data-action="scan" ${act}>Scan again</button>` : ''}` : `<button data-action="toggle-row" ${act}>Type it in</button>`}${replaceButton(r)}</div>`
+    : r.warning ? `<div class="xrow-fix"><span>${e(r.warning)}</span>${r.receiptId ? `<button data-inspect-id="${r.id}">View receipt</button>` : ''}</div>` : '';
   const desc = toll ? (r.route || r.vendor) : r.vendor;
   return `<div class="xrow status-${r.status} ${open ? 'open' : ''}" id="exp-${r.id}">
     <div class="xrow-line">
       <button class="xrow-main" data-action="toggle-row" data-id="${r.id}" aria-expanded="${open}">
         <span class="x-time">${e(r.time || '—')}</span>
         <span class="x-kind ${toll ? 'is-toll' : ''}">${toll ? 'Hi-pass' : e(r.category || 'Receipt')}</span>
-        <span class="x-desc">${desc ? e(desc) : '<em>No vendor</em>'}${r.warning ? ' <span class="pill warn small">Check</span>' : ''}</span>
-        <span class="x-shoot">${r.shootDay ? e(r.shootDay) : noShoot ? '<span class="pill warn small">No shoot</span>' : ''}</span>
+        <span class="x-desc">${desc ? e(desc) : '<em>No vendor</em>'}</span>
+        <span class="x-shoot">${r.shootDay ? e(r.shootDay) : ''}</span>
         <span class="x-amt">${money(Number(r.total) || 0, cur())}</span>
         <span class="x-chev" aria-hidden="true">›</span>
       </button>
       ${statusSeg(r)}
     </div>
+    ${fix}
     ${open ? expenseDetail(r, i, names) : ''}
   </div>`;
 }
@@ -546,6 +554,8 @@ function updateField(path, value, el) {
     if (!state.review) saveProfile(state.contractor);
   } else setPath(path, value);
   if (/^expenses\.\d+\.route$/.test(path)) state.expenses[Number(path.split('.')[1])].vendor = `하이패스 ${value}`.trim();
+  const typed = /^expenses\.(\d+)\.(date|total)$/.exec(path);
+  if (typed) { const x = state.expenses[Number(typed[1])]; if (x.date && Number(x.total) && /^(Not read|Could not read)/.test(x.warning || '')) x.warning = ''; }
   if (path.startsWith('labor.')) delete state.labor[Number(path.split('.')[1])].auto;
 
   const p = state.project;
@@ -568,15 +578,14 @@ function updateField(path, value, el) {
 const RERENDER = /^(formatId|project\.(month|periodMode|taxType|termsPreset|invoiceDate|sequence|shootStart|shootEnd|vatOnExpenses)|contractor\.entityType|expenses\.\d+\.(date|time|category|total|shootDay)|invoice\.)/;
 
 // ---- Receipts: upload, read, statuses --------------------------------------------------------------
-async function storeReceiptFile(file) {
+async function storeReceiptFile(file, invoiceId) {
   const rec = await readReceiptFile(file);
-  rec.id = uid(); rec.projectId = state.id;
+  rec.id = uid(); rec.projectId = invoiceId;
   await db.put('receipts', rec);
-  images.set(rec.id, rec);
   return rec;
 }
-function autoShootDay(x) {
-  const s = suggestShootDays(events, x.date, x.time, fmt().returnLabel || 'return');
+function autoShootDay(x, format = fmt()) {
+  const s = suggestShootDays(events, x.date, x.time, format.returnLabel || 'return');
   // Before 06:00 it is usually the trip home from the previous day's shoot; otherwise that day's shoot.
   const early = x.time && x.time < '06:00';
   const pick = (early && s.find(o => o.kind === 'return')) || s.find(o => o.kind === 'same') || s[0];
@@ -593,68 +602,183 @@ function renderKeepingFocus() {
   next.value = value; next.focus({ preventScroll: true });
   if (at) next.setSelectionRange(...at);
 }
+// Receipts are read in the background, a few at a time, so every step stays usable.
+// Each job remembers its invoice, so results land there even if another one is open by then.
+const READERS = 3;
+const readQueue = [], batches = new Map();     // invoiceId -> { total, done, read, failed }
+let readers = 0;
+
+// One change to stored invoices at a time, so opening an invoice never races a finished receipt.
+let gate = Promise.resolve();
+const locked = fn => { const run = gate.then(fn); gate = run.catch(() => { }); return run; };
+
+/** Apply a change to an invoice, whether it is the open one or not. False if it was deleted. */
+const editInvoice = (invoiceId, mutate) => locked(async () => {
+  if (state.id === invoiceId) {
+    mutate(state);
+    await save();
+    if (tab === 'receipts' || tab === 'invoice') renderKeepingFocus(); else summary();
+    return true;
+  }
+  await saveChain;
+  const doc = projects.some(p => p.id === invoiceId) && await db.get('projects', invoiceId);
+  if (!doc) return false;
+  mutate(doc); doc.updatedAt = Date.now();
+  await db.put('projects', doc);
+  projects[projects.findIndex(p => p.id === invoiceId)] = doc;
+  updatePicker();
+  return true;
+});
+
 async function handleUpload(files) {
   files = [...files].filter(isReceiptFile);
   if (!files.length) return message('Choose PDF or image files.');
-  const apiKey = setting('apiKey'), f = fmt(), invoiceId = state.id;
-  filter = 'all';
-  busy = true; let read = 0, failed = 0;
-  try {
-    for (let n = 0; n < files.length; n++) {
-      if (state.id !== invoiceId) break;   // switched or deleted the invoice mid-upload
-      message(`Reading ${n + 1} of ${files.length}: ${files[n].name}`, true);
-      let rec;
-      try { rec = await storeReceiptFile(files[n]); } catch (err) { failed++; fail(err); continue; }
-      if (looksLikeToll(files[n].name)) { busy = false; await tollFromRecord(rec); busy = true; continue; }
-      let items = [{}];
-      if (apiKey && navigator.onLine) {
-        try { items = await parseReceipt(rec, apiKey, { currency: cur(), categories: f.categories }); read++; }
-        catch (err) { items = [{ warning: `Could not read automatically (${err.message.slice(0, 80)}). Fill in by hand.` }]; failed++; }
-      }
-      if (items[0]?.documentType === 'toll_statement') { busy = false; await tollFromRecord(rec); busy = true; continue; }
-      for (const item of items) {
-        const x = newExpense({ ...item, receiptId: rec.id, source: 'receipt', currency: cur(), status: 'pending' });
-        x.shootDay = autoShootDay(x);
-        state.expenses.push(x);
-      }
-      await save(); renderKeepingFocus();
-    }
-  } finally { busy = false; }
-  await save(); filter = 'all'; render();
-  message(apiKey ? `${plural(files.length, 'file')} added · ${read} read${failed ? ` · ${failed} need typing` : ''}.` : `${plural(files.length, 'file')} added. Type in the details.`);
+  const f = fmt(), invoiceId = state.id;
+  const batch = batches.get(invoiceId) || { total: 0, done: 0, read: 0, failed: 0 };
+  batch.total += files.length; batches.set(invoiceId, batch);
+  readQueue.push(...files.map(file => ({ file, invoiceId, format: f, currency: cur() })));
+  filter = 'all'; message(''); render(); showProgress();
+  while (readers < Math.min(READERS, readQueue.length)) runReader();
 }
-async function tollFromRecord(rec) {
+
+async function runReader() {
+  readers++;
+  try {
+    while (readQueue.length) {
+      const job = readQueue.shift(), batch = batches.get(job.invoiceId);
+      if (!batch) continue;                                    // its invoice was deleted
+      try { await readOne(job, batch); } catch (err) { batch.failed++; fail(err); }
+      batch.done++;
+      if (batch.done === batch.total && batches.get(job.invoiceId) === batch) {
+        batches.delete(job.invoiceId);
+        message(setting('apiKey') ? `${plural(batch.total, 'file')} added · ${batch.read} read${batch.failed ? ` · ${batch.failed} need typing` : ''}.` : `${plural(batch.total, 'file')} added. Type in the details.`);
+      }
+      showProgress();
+    }
+  } finally { readers--; }
+}
+
+// The free Gemini tier limits requests per minute, so a refused read waits and tries once more.
+async function withRetry(fn, waits = [15000, 30000, 60000]) {
+  for (let n = 0; ; n++) {
+    try { return await fn(); } catch (err) {
+      if (n >= waits.length || !/429|503|RESOURCE_EXHAUSTED|overloaded/i.test(err.message)) throw err;
+      await new Promise(done => setTimeout(done, waits[n]));
+    }
+  }
+}
+
+async function readOne({ file, invoiceId, format, currency }, batch) {
+  const apiKey = setting('apiKey');
+  const rec = await storeReceiptFile(file, invoiceId);
+  if (looksLikeToll(file.name)) { await tollFromRecord(rec, invoiceId, format, currency); batch.read++; return; }
+  let items = [{}], ok = false;
+  if (apiKey && navigator.onLine) {
+    try { items = await withRetry(() => parseReceipt(rec, apiKey, { currency, categories: format.categories })); ok = true; }
+    catch (err) { items = [{ warning: unreadNote(err) }]; batch.failed++; }
+  }
+  if (items[0]?.documentType === 'toll_statement') { await tollFromRecord(rec, invoiceId, format, currency); batch.read++; return; }
+  if (ok) batch.read++;
+  const added = await editInvoice(invoiceId, doc => {
+    if (state.id === doc.id) images.set(rec.id, rec);
+    for (const item of items) {
+      const x = newExpense({ ...item, receiptId: rec.id, source: 'receipt', currency, status: 'pending' });
+      x.shootDay = autoShootDay(x, format);
+      doc.expenses.push(x);
+    }
+  });
+  if (!added) await db.remove('receipts', rec.id);
+}
+
+async function tollFromRecord(rec, invoiceId, format, currency) {
   const apiKey = setting('apiKey');
   if (!apiKey) throw new Error('Hi-pass statements need a Gemini key (Settings).');
-  const existing = state.expenses.filter(r => r.source === 'hipass');
-  if (existing.length && !confirm('Replace the current Hi-pass statement with this one?')) return;
-  busy = true; message('Reading the Hi-pass statement…', true);
-  try {
-    const { cardLast4, trips } = await parseTollStatement(rec, apiKey);
-    if (!trips.length) throw new Error('No trips found. Is this the 사용내역 확인증?');
-    for (const old of existing) if (old.receiptId && !state.expenses.some(r => r !== old && r.receiptId === old.receiptId && r.source !== 'hipass')) { images.delete(old.receiptId); db.remove('receipts', old.receiptId).catch(() => { }); }
-    state.expenses = state.expenses.filter(r => r.source !== 'hipass');
-    const category = matchCategory('Toll', fmt().categories) || 'Toll';
+  const { cardLast4, trips } = await withRetry(() => parseTollStatement(rec, apiKey));
+  if (!trips.length) throw new Error('No trips found. Is this the 사용내역 확인증?');
+  const target = state.id === invoiceId ? state : projects.find(p => p.id === invoiceId);
+  if (!target) return db.remove('receipts', rec.id);
+  if (target.expenses.some(r => r.source === 'hipass') && !confirm(`Replace the Hi-pass statement on "${projectLabel(target)}" with ${rec.name}?`)) return db.remove('receipts', rec.id);
+  const category = matchCategory('Toll', format.categories) || 'Toll';
+  const added = await editInvoice(invoiceId, doc => {
+    const existing = doc.expenses.filter(r => r.source === 'hipass');
+    for (const old of existing) if (old.receiptId && !doc.expenses.some(r => r.receiptId === old.receiptId && r.source !== 'hipass')) { if (state.id === doc.id) images.delete(old.receiptId); db.remove('receipts', old.receiptId).catch(() => { }); }
+    if (existing.length && state.id === doc.id && $('#receipt-inspect-modal').open) $('#receipt-inspect-modal').close();
+    doc.expenses = doc.expenses.filter(r => r.source !== 'hipass');
+    if (state.id === doc.id) images.set(rec.id, rec);
     for (const t of trips) {
       const route = [t.entry, t.exit].filter(Boolean).join(' → ');
-      const x = newExpense({ receiptId: rec.id, source: 'hipass', date: t.date, time: t.time, vendor: `하이패스 ${route}`.trim(), route, total: t.amount, vat: 0, category, paidBy: cardLast4 ? `하이패스 ${cardLast4}` : '하이패스', balanceAfter: t.balanceAfter, currency: cur(), status: 'pending' });
-      x.shootDay = autoShootDay(x);
-      state.expenses.push(x);
+      const x = newExpense({ receiptId: rec.id, source: 'hipass', date: t.date, time: t.time, vendor: `하이패스 ${route}`.trim(), route, total: t.amount, vat: 0, category, paidBy: cardLast4 ? `하이패스 ${cardLast4}` : '하이패스', balanceAfter: t.balanceAfter, currency, status: 'pending' });
+      x.shootDay = autoShootDay(x, format);
+      doc.expenses.push(x);
     }
-    await save(); render();
-    message(`${plural(trips.length, 'Hi-pass trip')} added.`);
-  } finally { busy = false; }
+  });
+  if (!added) await db.remove('receipts', rec.id);
 }
+
+/** A small bar that follows you to every step while receipts are being read. */
+function showProgress() {
+  const chip = $('#read-progress'), all = [...batches.values()];
+  chip.hidden = !all.length;
+  if (!all.length) return;
+  const total = all.reduce((n, b) => n + b.total, 0), done = all.reduce((n, b) => n + b.done, 0);
+  $('#read-progress-text').textContent = `Reading receipts · ${done} of ${total}`;
+  $('#read-progress-bar').style.width = `${Math.round(done / total * 100)}%`;
+}
+$('#read-progress').addEventListener('click', () => (async () => {
+  const [invoiceId] = batches.keys();
+  if (!invoiceId || busy) return;
+  if (state.id !== invoiceId) await loadProject(invoiceId);
+  await go('receipts');
+})().catch(fail));
+// Files still waiting to be read are lost if the page closes.
+window.addEventListener('beforeunload', ev => { if (batches.size) { ev.preventDefault(); ev.returnValue = ''; } });
+
+const scanning = new Set();   // receipt lines being read again
+const unreadNote = err => `Not read: ${/429|RESOURCE_EXHAUSTED/i.test(err.message) ? 'Gemini’s limit was reached. Try again in a minute.'
+  : /API.?key|\((401|403)\)/i.test(err.message) ? 'check your Gemini key in Settings.'
+  : /fetch|network/i.test(err.message) ? 'no internet connection.'
+  : 'Gemini couldn’t read this file.'}`;
+
 async function rescan(id) {
-  const r = state.expenses.find(x => x.id === id), apiKey = setting('apiKey');
+  const invoiceId = state.id, apiKey = setting('apiKey'), format = fmt(), currency = cur();
+  const receiptId = state.expenses.find(x => x.id === id)?.receiptId;
   if (!apiKey) throw new Error('Add a Gemini key in Settings first.');
-  busy = true; message('Reading…', true);
-  try {
-    const [item] = await parseReceipt(images.get(r.receiptId), apiKey, { currency: cur(), categories: fmt().categories });
-    Object.assign(r, Object.fromEntries(Object.entries(item).filter(([, v]) => v !== '' && v !== undefined)), { status: 'pending' });
-    if (!r.shootDay) r.shootDay = autoShootDay(r);
-    await save(); message('Read again.');
-  } finally { busy = false; render(); }
+  const rec = images.get(receiptId);
+  if (!rec || scanning.has(id)) return;
+  scanning.add(id); render();
+  let item, problem;
+  try { [item] = await withRetry(() => parseReceipt(rec, apiKey, { currency, categories: format.categories, fresh: true })); }
+  catch (err) { problem = err; }
+  finally { scanning.delete(id); }
+  if (item?.documentType === 'toll_statement') {
+    await editInvoice(invoiceId, doc => { doc.expenses = doc.expenses.filter(x => x.id !== id); });
+    return tollFromRecord(rec, invoiceId, format, currency);
+  }
+  await editInvoice(invoiceId, doc => {
+    const r = doc.expenses.find(x => x.id === id);
+    if (!r || r.receiptId !== receiptId) return;          // deleted or given another file meanwhile
+    if (problem) { r.warning = unreadNote(problem); return; }
+    Object.assign(r, Object.fromEntries(Object.entries(item).filter(([, v]) => v !== '' && v !== undefined)), { status: 'pending', warning: item.warning || '' });
+    if (!r.shootDay) r.shootDay = autoShootDay(r, format);
+  });
+  message(problem ? unreadNote(problem) : 'Read again.');
+}
+
+/** Swap one line's file for a new upload, then read it. */
+async function replaceReceipt(id, file) {
+  if (!isReceiptFile(file)) throw new Error('Choose a PDF or image file.');
+  const invoiceId = state.id;
+  const rec = await storeReceiptFile(file, invoiceId);
+  await editInvoice(invoiceId, doc => {
+    const r = doc.expenses.find(x => x.id === id);
+    if (!r) return;
+    const old = r.receiptId;
+    r.receiptId = rec.id; r.warning = '';
+    if (state.id === doc.id) images.set(rec.id, rec);
+    if (old && !doc.expenses.some(x => x.receiptId === old)) { images.delete(old); db.remove('receipts', old).catch(() => { }); }
+  });
+  if (state.id === invoiceId && setting('apiKey') && navigator.onLine) await rescan(id);
+  else message('File replaced.');
 }
 async function setStatus(id, status) {
   const r = state.expenses.find(x => x.id === id);
@@ -838,6 +962,7 @@ const actions = {
   'next-period': async () => { await saveChain; await startNextMonth(state); },
   'delete-project': async () => {
     if (!confirm(`Delete "${projectLabel(state)}"?\nThis can't be undone.\n\nTo keep a copy, cancel and use "Download all files" first.`)) return;
+    batches.delete(state.id); showProgress();
     for (const r of state.expenses) if (r.receiptId) await db.remove('receipts', r.receiptId).catch(() => { });
     await db.remove('projects', state.id);
     projects = projects.filter(p => p.id !== state.id);
@@ -1181,7 +1306,8 @@ function stepInspector(delta) {
 }
 
 // ---- Projects ----------------------------------------------------------------------------------------
-async function loadProject(id) {
+const loadProject = id => locked(async () => {
+  await saveChain;
   const loaded = await db.get('projects', id);
   if (!loaded) throw new Error('Invoice not found.');
   state = applyProfile(upgradeProject(loaded));
@@ -1192,7 +1318,7 @@ async function loadProject(id) {
   filter = 'all'; previewCache.key = '';
   fillLocation();
   updatePicker(); render();
-}
+});
 /** The latest invoice made with a format (by month, then by edit time). */
 const latestFor = formatId => projects.filter(p => p.formatId === formatId && !p.review)
   .sort((a, b) => (b.project.month || '').localeCompare(a.project.month || '') || b.updatedAt - a.updatedAt)[0];
@@ -1428,6 +1554,14 @@ document.addEventListener('input', ev => {
   } catch (error) { fail(error); }
 });
 
+// Ask before making files while receipts are still being read.
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-action^="download-"], [data-action="copy-rows"], #share-project, #primary-action-btn');
+  const left = b && batches.get(state.id);
+  if (!left || (b.id === 'primary-action-btn' && tab !== 'invoice')) return;
+  if (!confirm(`${plural(left.total - left.done, 'receipt')} still being read and will be left out. Continue anyway?`)) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+}, true);
+
 document.addEventListener('change', async ev => {
   const el = ev.target;
   try {
@@ -1445,6 +1579,7 @@ document.addEventListener('change', async ev => {
     }
     const files = [...(el.files || [])];
     if (!files.length) return;
+    if (el.dataset.replace) { await replaceReceipt(el.dataset.replace, files[0]); return; }
     if (el.id === 'receipt-input' || el.id === 'camera-input') await handleUpload(files);
     else if (el.id === 'ics-input') {
       const list = await readCalendarFile(files[0], { timeZone: setting('timeZone') || 'Asia/Seoul' });
@@ -1494,6 +1629,8 @@ for (const dlg of [$('#new-dialog'), $('#settings')]) {
 }
 // A file dropped anywhere else must not replace the page with the file.
 for (const n of ['dragover', 'drop']) window.addEventListener(n, ev => { if (hasFiles(ev)) ev.preventDefault(); });
+
+$('#receipt-inspect-modal').addEventListener('close', () => { if (tab === 'receipts') render(); });
 
 $('#profile-form').addEventListener('submit', async ev => {
   ev.preventDefault();
