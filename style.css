@@ -2242,3 +2242,8 @@ label.file-button input[type="file"], label.file-button-plain input[type="file"]
 .help-step { display: flex; gap: 10px; padding: 3px 0; }
 .help-step i { flex: 0 0 18px; height: 18px; border-radius: 50%; background: #ffffff1a; font-style: normal; font-size: 11px; text-align: center; line-height: 18px; }
 .help-step em { font-style: normal; font-weight: 600; color: #fff; }
+
+.choice-row { display: flex; gap: 8px; align-items: stretch; }
+.choice-row .choice { flex: 1 1 auto; min-width: 0; }
+.choice-delete { flex: 0 0 auto; height: auto; min-height: 0; padding: 0 12px; font-size: 12px; border-radius: 10px; text-transform: none; letter-spacing: 0; }
+.choice-file.dragover, .drop-target.dragover { border-color: var(--accent); background: #1f2a30; }

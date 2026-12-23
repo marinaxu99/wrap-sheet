@@ -853,14 +853,8 @@ const actions = {
   },
   'open-review': async id => { $('#settings').close(); await loadProject(id); tab = 'invoice'; render(); },
   'settings-export-format': async id => { const f = formats.find(x => x.id === id); download(new Blob([exportFormat(f)], { type: 'application/json' }), `${f.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.wrapformat.json`); },
-  'settings-delete-format': async id => {
-    const f = formats.find(x => x.id === id), used = projects.filter(p => p.formatId === id).length;
-    if (!confirm(`Delete the format "${f.name}"?${used ? `\n\n${plural(used, 'invoice')} use it and will switch to the generic format.` : ''}`)) return;
-    await db.remove('formats', id); formats = formats.filter(x => x.id !== id);
-    for (const p of projects) if (p.formatId === id) { p.formatId = 'generic'; await db.put('projects', p); }
-    if (state.formatId === id) { state.formatId = 'generic'; await save(); }
-    render(); openSettings(); message('Format deleted.');
-  },
+  'settings-delete-format': async id => { if (await deleteFormat(id)) { openSettings(); message('Format deleted.'); } },
+  'new-delete-format': async id => { if (await deleteFormat(id)) { openNewInvoice(); message('Format deleted.'); } },
   'test-key': testKey,
   'backup': downloadBackup,
   'review-mark': async (id, value) => { const r = state.expenses.find(x => x.id === id); r.reviewStatus = r.reviewStatus === value ? '' : value; await save(); render(); },
@@ -1003,11 +997,8 @@ function openFormatEditor(format, { isNew = false } = {}) {
     };
     const delBtn = form.querySelector('[data-format-delete]');
     if (delBtn) delBtn.onclick = async () => {
-      if (!confirm(`Delete "${format.name}"? Its invoices switch to the generic format.`)) return;
-      await db.remove('formats', format.id); formats = formats.filter(x => x.id !== format.id);
-      for (const p of projects) if (p.formatId === format.id) { p.formatId = 'generic'; await db.put('projects', p); }
-      if (state.formatId === format.id) state.formatId = 'generic';
-      dlg.close(); resolve(null); render();
+      if (!await deleteFormat(format.id)) return;
+      resolve(null); dlg.close(); message('Format deleted.');
     };
     form.onsubmit = ev => {
       ev.preventDefault();
@@ -1233,6 +1224,24 @@ async function addClientFormat(file) {
   const saved = await openFormatEditor(draft, { isNew: true });
   if (saved) { await saveFormat(saved); message(`Format "${saved.name}" saved and in use.`); }
 }
+/** Remove a client format. Its invoices move to another copy of the same client's format if there is one. */
+async function deleteFormat(id) {
+  const f = formats.find(x => x.id === id);
+  if (!f) return false;
+  const twin = formats.find(x => x.id !== id && x.kind === 'sheet' && (x.name === f.name || (f.numbering?.pattern && x.numbering?.pattern === f.numbering.pattern)));
+  const used = projects.filter(p => p.formatId === id).length;
+  const where = twin ? `"${twin.name}"` : 'the freelance format';
+  if (!confirm(`Delete the format "${f.name}"?${used ? `\n\n${plural(used, 'invoice')} will move to ${where}.` : ''}`)) return false;
+  await saveChain;
+  const to = twin?.id || 'generic';
+  await db.remove('formats', id); formats = formats.filter(x => x.id !== id);
+  for (const p of projects) if (p.formatId === id) { p.formatId = to; await db.put('projects', p); }
+  if (state.formatId === id) { state.formatId = to; await save(); }
+  previewCache.key = '';
+  render();
+  return true;
+}
+
 function openNewInvoice() {
   const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const clients = formats.filter(x => x.kind === 'sheet').map(f => {
@@ -1240,9 +1249,9 @@ function openNewInvoice() {
     if (last && last.project.periodMode === 'month') {
       const seq = Math.max(...projects.filter(p => p.formatId === f.id).map(p => Number(p.project.sequence) || 0)) + 1;
       const num = f.numbering?.pattern ? fillPattern(f.numbering.pattern, { ...last, project: { ...last.project, sequence: seq } }, f) : '';
-      return { kind: 'next', id: last.id, title: f.name, sub: `${num ? num + ' · ' : ''}${monthName(shiftMonth(last.project.month, 1))}`, go: 'Next month' };
+      return { kind: 'next', id: last.id, formatId: f.id, title: f.name, sub: `${num ? num + ' · ' : ''}${monthName(shiftMonth(last.project.month, 1))}`, go: 'Next month' };
     }
-    return { kind: 'format', id: f.id, title: f.name, go: 'New' };
+    return { kind: 'format', id: f.id, formatId: f.id, title: f.name, go: 'New' };
   });
   const card = (o, cls = '') => `<button class="choice ${cls}" data-new-kind="${o.kind}" data-new-id="${o.id}">
       <span class="choice-text"><strong>${e(o.title)}</strong>${o.sub ? `<span>${e(o.sub)}</span>` : ''}</span>${o.go ? `<span class="choice-go">${o.go} →</span>` : ''}</button>`;
@@ -1250,7 +1259,7 @@ function openNewInvoice() {
   $('#new-body').innerHTML = `
     <div class="section-head"><div><h2>New invoice</h2></div><button type="button" class="dialog-close" data-close="new-dialog" aria-label="Close">×</button></div>
     <div class="choice-list">
-      ${clients.map(o => card(o, 'client')).join('')}
+      ${clients.map(o => `<div class="choice-row">${card(o, 'client')}<button type="button" class="choice-delete danger-quiet" data-action="new-delete-format" data-id="${o.formatId}" aria-label="Delete format ${e(o.title)}">Delete</button></div>`).join('')}
       ${fileCard('new-format-input', '.xlsx,.json,application/json', '+ Upload client format (.xlsx)')}
     </div>
     <div class="choice-list">
@@ -1456,6 +1465,35 @@ document.addEventListener('change', async ev => {
     el.value = '';
   } catch (error) { el.value = ''; fail(error); }
 });
+
+// Dashed file boxes take dropped files too: the file is handed to the box's own file picker.
+const DROP_BOXES = '.choice-file, .drop-target';
+const accepts = (input, file) => input.accept.split(',').some(a => a.startsWith('.') ? file.name.toLowerCase().endsWith(a) : file.type === a);
+const hasFiles = ev => [...(ev.dataTransfer?.types || [])].includes('Files');
+const clearDrop = () => document.querySelectorAll('.dragover').forEach(x => x.classList.remove('dragover'));
+for (const dlg of [$('#new-dialog'), $('#settings')]) {
+  dlg.addEventListener('dragover', ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault(); clearDrop();
+    ev.target.closest(DROP_BOXES)?.classList.add('dragover');
+  });
+  dlg.addEventListener('dragleave', ev => { if (!dlg.contains(ev.relatedTarget)) clearDrop(); });
+  dlg.addEventListener('drop', ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault(); clearDrop();
+    const file = ev.dataTransfer.files[0];
+    if (!file) return;
+    // Dropped beside a box: pick the box that takes this kind of file.
+    const over = ev.target.closest(DROP_BOXES)?.querySelector('input[type=file]');
+    const input = over && accepts(over, file) ? over : [...dlg.querySelectorAll('input[type=file]')].find(x => x.closest(DROP_BOXES) && accepts(x, file));
+    if (!input) return message('That file type does not go here.');
+    const list = new DataTransfer(); list.items.add(file);
+    input.files = list.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+// A file dropped anywhere else must not replace the page with the file.
+for (const n of ['dragover', 'drop']) window.addEventListener(n, ev => { if (hasFiles(ev)) ev.preventDefault(); });
 
 $('#profile-form').addEventListener('submit', async ev => {
   ev.preventDefault();
